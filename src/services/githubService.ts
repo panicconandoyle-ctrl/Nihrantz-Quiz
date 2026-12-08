@@ -1111,31 +1111,43 @@ interface GitTreeEntry {
 }
 
 function buildTreeFromGitTreeEntries(entries: GitTreeEntry[], cfg: GitHubConfig): FolderNode {
+  const hasQuizzesDir = entries.some((e) => e.path === 'quizzes' || e.path.startsWith('quizzes/'));
+  const rootName = hasQuizzesDir ? 'quizzes' : 'All';
+
   const root: FolderNode = {
     id: 'root-quizzes',
-    name: 'quizzes',
-    path: 'quizzes',
+    name: rootName,
+    path: rootName,
     folders: [],
     quizzes: [],
   };
 
-  // Filter entries under quizzes/
-  const quizEntries = entries.filter((e) => e.path.startsWith('quizzes/') || e.path === 'quizzes');
+  const IGNORED_PREFIXES = ['src/', 'public/', 'dist/', '.github/', 'node_modules/', 'assets/'];
+  const isIgnored = (p: string) =>
+    p === 'index.html' ||
+    p.startsWith('.') ||
+    IGNORED_PREFIXES.some((prefix) => p === prefix.slice(0, -1) || p.startsWith(prefix));
+
+  const quizEntries = hasQuizzesDir
+    ? entries.filter((e) => e.path.startsWith('quizzes/') || e.path === 'quizzes')
+    : entries.filter((e) => !isIgnored(e.path) && (e.type === 'tree' || e.path.endsWith('.html') || e.path.endsWith('.gitkeep')));
 
   for (const entry of quizEntries) {
-    if (entry.path === 'quizzes') continue;
-    const parts = entry.path.split('/'); // e.g. ["quizzes", "science", "cell_biology.html"]
+    if (entry.path === rootName) continue;
+    const rawParts = entry.path.split('/');
+    const parts = rawParts[0] === rootName ? rawParts.slice(1) : rawParts;
+    if (parts.length === 0) continue;
 
     if (entry.type === 'tree') {
       // It's a folder
-      ensureFolderExists(root, parts.slice(1));
+      ensureFolderExists(root, parts);
     } else if (entry.type === 'blob' && entry.path.endsWith('.gitkeep')) {
       // Directory preserved via .gitkeep
-      const folderParts = parts.slice(1, -1);
+      const folderParts = parts.slice(0, -1);
       ensureFolderExists(root, folderParts);
     } else if (entry.type === 'blob' && entry.path.endsWith('.html')) {
-      // It's an HTML quiz file
-      const folderParts = parts.slice(1, -1);
+      // It's an HTML quiz/lesson file
+      const folderParts = parts.slice(0, -1);
       const filename = parts[parts.length - 1];
       const targetFolder = ensureFolderExists(root, folderParts);
 
