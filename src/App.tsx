@@ -14,6 +14,7 @@ import { SupportCreatorWidget } from './components/SupportCreatorWidget';
 import { GitHubSyncModal } from './components/GitHubSyncModal';
 import { DeploymentGuideModal } from './components/DeploymentGuideModal';
 import { UploadQuizModal } from './components/UploadQuizModal';
+import { BatchUploadModal } from './components/BatchUploadModal';
 import { NewFolderModal } from './components/NewFolderModal';
 import { OwnerLoginModal } from './components/OwnerLoginModal';
 import { AdminConfigModal } from './components/AdminConfigModal';
@@ -108,6 +109,7 @@ export default function App() {
   const [showGuide, setShowGuide] = useState<boolean>(false);
   const [showGitHubSync, setShowGitHubSync] = useState<boolean>(false);
   const [showUploadModal, setShowUploadModal] = useState<boolean>(false);
+  const [showBatchUploadModal, setShowBatchUploadModal] = useState<boolean>(false);
   const [showNewFolderModal, setShowNewFolderModal] = useState<boolean>(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState<boolean>(false);
 
@@ -1307,6 +1309,28 @@ export default function App() {
         }}
         initialFile={droppedDesktopFile}
       />
+
+      {/* Fast Batch Upload Modal (Lessons & Quizzes) */}
+      <BatchUploadModal
+        isOpen={showBatchUploadModal}
+        onClose={() => setShowBatchUploadModal(false)}
+        rootFolder={rootFolder}
+        currentPath={currentPath}
+        onGitHubCommitted={handleQuizCommitted}
+        onOpenAdminConfig={() => {
+          setShowBatchUploadModal(false);
+          setShowAdminModal(true);
+        }}
+      />
+
+      {/* Floating Fast Upload Button */}
+      <button
+        onClick={() => setShowBatchUploadModal(true)}
+        className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold shadow-lg shadow-indigo-600/30 transition-all"
+        title="Fast Upload Lessons & Quizzes to GitHub"
+      >
+        <span>⚡ Fast Upload</span>
+      </button>
 
       {/* 9. Create New Folder Modal */}
       <NewFolderModal
