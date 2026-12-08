@@ -1203,10 +1203,10 @@ export default function App() {
           setIsDonationEditMode(false);
         }}
         isOwnerLoggedIn={isOwnerLoggedIn}
-        isAdminActive={isAdminActive}
+        isAdminActive={isOwnerLoggedIn && isAdminActive}
         supportConfig={supportConfig}
         onUpdateSupportConfig={handleUpdateSupportConfig}
-        initialEditMode={isDonationEditMode}
+        initialEditMode={isOwnerLoggedIn && isDonationEditMode}
         onOpenOwnerLogin={() => {
           setLoginActionReason('Owner login required to upload QR and update support details.');
           setShowOwnerLoginModal(true);
@@ -1366,11 +1366,16 @@ export default function App() {
       <SupportCreatorWidget
         supportConfig={supportConfig}
         onOpenDonationModal={(editMode) => {
+          if (editMode && !isOwnerLoggedIn) {
+            setLoginActionReason('Owner login required to upload QR and update support details.');
+            setShowOwnerLoginModal(true);
+            return;
+          }
           setIsDonationEditMode(Boolean(editMode));
           setShowDonation(true);
         }}
         isOwnerLoggedIn={isOwnerLoggedIn}
-        isAdminActive={isAdminActive}
+        isAdminActive={isOwnerLoggedIn && isAdminActive}
         onOpenOwnerLogin={() => {
           setLoginActionReason('Owner login required to upload QR and update support details.');
           setShowOwnerLoginModal(true);
