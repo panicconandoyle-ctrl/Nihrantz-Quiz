@@ -12,8 +12,11 @@ import {
   Pencil,
   FolderInput,
   Trash2,
+  Code,
+  CheckSquare,
+  Square,
 } from 'lucide-react';
-import { FolderNode, QuizItem } from '../types';
+import { FolderNode, QuizItem, DeleteItemTarget } from '../types';
 import { StudyProgressMap } from '../utils/studyProgress';
 import { MoveTarget } from './MoveItemModal';
 import { RenameTarget } from './RenameItemModal';
@@ -33,6 +36,12 @@ interface WebPortalViewProps {
   onMoveItem?: (target: MoveTarget) => void;
   onDeleteQuiz?: (quiz: QuizItem) => void;
   onDeleteFolder?: (folder: FolderNode) => void;
+  onEditQuizHtml?: (quiz: QuizItem) => void;
+  selectedTargets?: Set<string>;
+  onToggleSelectTarget?: (target: DeleteItemTarget) => void;
+  onSelectAllTargets?: (targets: DeleteItemTarget[]) => void;
+  onClearSelection?: () => void;
+  onRequestDeleteSelected?: () => void;
 }
 
 const FOLDER_ACCENTS = [
@@ -85,6 +94,12 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
   onMoveItem,
   onDeleteQuiz,
   onDeleteFolder,
+  onEditQuizHtml,
+  selectedTargets,
+  onToggleSelectTarget,
+  onSelectAllTargets,
+  onClearSelection,
+  onRequestDeleteSelected,
 }) => {
   const q = searchQuery.trim().toLowerCase();
 
@@ -109,9 +124,52 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
       ? 'Study Library'
       : currentFolder.name.replace(/_/g, ' ');
 
+  const allVisibleTargets: DeleteItemTarget[] = [
+    ...filteredFolders.map((folder) => ({ type: 'folder' as const, folder })),
+    ...filteredQuizzes.map((quiz) => ({ type: 'quiz' as const, quiz })),
+  ];
+  const selectedCount = selectedTargets?.size || 0;
+
   return (
     <main className="flex-1 overflow-y-auto bg-stone-50 dark:bg-stone-950">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-8">
+        {/* Owner Bulk Control Bar */}
+        {isOwner && allVisibleTargets.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 shadow-xs">
+            <div className="flex items-center gap-2 text-xs">
+              <button
+                onClick={() =>
+                  selectedCount === allVisibleTargets.length
+                    ? onClearSelection?.()
+                    : onSelectAllTargets?.(allVisibleTargets)
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 font-medium"
+              >
+                {selectedCount === allVisibleTargets.length ? (
+                  <CheckSquare className="w-3.5 h-3.5 text-emerald-600" />
+                ) : (
+                  <Square className="w-3.5 h-3.5 text-stone-400" />
+                )}
+                {selectedCount === allVisibleTargets.length ? 'Deselect All' : `Select All (${allVisibleTargets.length})`}
+              </button>
+              {selectedCount > 0 && (
+                <span className="text-stone-500 dark:text-stone-400 font-medium">
+                  {selectedCount} selected
+                </span>
+              )}
+            </div>
+
+            {selectedCount > 0 && onRequestDeleteSelected && (
+              <button
+                onClick={onRequestDeleteSelected}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-xs transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete Selected ({selectedCount})
+              </button>
+            )}
+          </div>
+        )}
         {/* Hero Banner */}
         <section className="rounded-2xl bg-gradient-to-r from-emerald-800 via-teal-800 to-emerald-900 p-6 sm:p-8 text-white shadow-lg shadow-emerald-900/20 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div className="space-y-1.5">
@@ -150,13 +208,34 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
               {filteredFolders.map((folder, idx) => {
                 const total = countItemsRecursive(folder);
                 const accent = FOLDER_ACCENTS[idx % FOLDER_ACCENTS.length];
+                const isSelected = !!selectedTargets?.has(folder.path);
                 return (
                   <div
                     key={folder.path}
                     onClick={() => onOpenFolder(folder)}
-                    className="group cursor-pointer text-left p-5 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 hover:border-emerald-500 dark:hover:border-emerald-500 hover:shadow-md transition-all flex items-center justify-between gap-3"
+                    className={`group cursor-pointer text-left p-5 rounded-2xl bg-white dark:bg-stone-900 border transition-all flex items-center justify-between gap-3 ${
+                      isSelected
+                        ? 'border-rose-500 ring-2 ring-rose-500/20'
+                        : 'border-stone-200 dark:border-stone-800 hover:border-emerald-500 dark:hover:border-emerald-500 hover:shadow-md'
+                    }`}
                   >
-                    <div className="flex items-center gap-4 min-w-0">
+                    <div className="flex items-center gap-3 min-w-0">
+                      {isOwner && onToggleSelectTarget && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleSelectTarget({ type: 'folder', folder });
+                          }}
+                          className="p-1 text-stone-400 hover:text-emerald-600 shrink-0"
+                          title="Select folder"
+                        >
+                          {isSelected ? (
+                            <CheckSquare className="w-4 h-4 text-rose-600" />
+                          ) : (
+                            <Square className="w-4 h-4" />
+                          )}
+                        </button>
+                      )}
                       <div
                         className={`w-12 h-12 rounded-xl bg-gradient-to-br ${accent} text-white flex items-center justify-center shrink-0 shadow-sm`}
                       >
@@ -223,25 +302,48 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
                 const lesson = isLessonItem(quiz);
                 const studied = !!studyProgress[quiz.id]?.completed;
                 const title = cleanDisplayTitle(quiz);
+                const isSelected = !!selectedTargets?.has(quiz.path);
 
                 return (
                   <div
                     key={quiz.id}
                     onClick={() => onOpenQuiz(quiz)}
-                    className="group cursor-pointer rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:border-indigo-400 dark:hover:border-indigo-500 hover:shadow-lg transition-all p-5 flex flex-col justify-between gap-4"
+                    className={`group cursor-pointer rounded-2xl bg-white dark:bg-stone-900 border transition-all p-5 flex flex-col justify-between gap-4 ${
+                      isSelected
+                        ? 'border-rose-500 ring-2 ring-rose-500/20'
+                        : 'border-stone-200 dark:border-stone-800 hover:border-emerald-500 dark:hover:border-emerald-500 hover:shadow-lg'
+                    }`}
                   >
                     <div className="space-y-3">
                       <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold ${
-                            lesson
-                              ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                              : 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                          }`}
-                        >
-                          {lesson ? <BookOpen className="w-3.5 h-3.5" /> : <HelpCircle className="w-3.5 h-3.5" />}
-                          {lesson ? 'Lesson' : 'Quiz'}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          {isOwner && onToggleSelectTarget && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onToggleSelectTarget({ type: 'quiz', quiz });
+                              }}
+                              className="p-0.5 text-stone-400 hover:text-emerald-600 shrink-0"
+                              title="Select item"
+                            >
+                              {isSelected ? (
+                                <CheckSquare className="w-4 h-4 text-rose-600" />
+                              ) : (
+                                <Square className="w-4 h-4" />
+                              )}
+                            </button>
+                          )}
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold ${
+                              lesson
+                                ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                : 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                            }`}
+                          >
+                            {lesson ? <BookOpen className="w-3.5 h-3.5" /> : <HelpCircle className="w-3.5 h-3.5" />}
+                            {lesson ? 'Lesson' : 'Quiz'}
+                          </span>
+                        </div>
 
                         {studied && (
                           <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
@@ -264,6 +366,15 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
 
                     <div className="pt-3 border-t border-stone-100 dark:border-stone-800 flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                        {isOwner && onEditQuizHtml && (
+                          <button
+                            onClick={() => onEditQuizHtml(quiz)}
+                            className="p-1.5 rounded-lg text-stone-400 hover:text-emerald-700 hover:bg-stone-100 dark:hover:bg-stone-800"
+                            title="Edit HTML"
+                          >
+                            <Code className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         {isOwner && onRenameItem && (
                           <button
                             onClick={() => onRenameItem({ type: 'quiz', quiz })}
