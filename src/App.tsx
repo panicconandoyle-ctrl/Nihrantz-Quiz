@@ -16,6 +16,7 @@ import { DeploymentGuideModal } from './components/DeploymentGuideModal';
 import { UploadQuizModal } from './components/UploadQuizModal';
 import { BatchUploadModal } from './components/BatchUploadModal';
 import { WebNavbar } from './components/WebNavbar';
+import { getStudyProgress, markItemOpened, getCompletedCount } from './utils/studyProgress';
 import { NewFolderModal } from './components/NewFolderModal';
 import { OwnerLoginModal } from './components/OwnerLoginModal';
 import { AdminConfigModal } from './components/AdminConfigModal';
@@ -111,6 +112,9 @@ export default function App() {
   const [showGitHubSync, setShowGitHubSync] = useState<boolean>(false);
   const [showUploadModal, setShowUploadModal] = useState<boolean>(false);
   const [showBatchUploadModal, setShowBatchUploadModal] = useState<boolean>(false);
+  const [contentFilter, setContentFilter] = useState<'all' | 'lesson' | 'quiz'>('all');
+  const [studyProgress, setStudyProgress] = useState(() => getStudyProgress());
+  const [showMobileSidebar, setShowMobileSidebar] = useState<boolean>(false);
   const [showNewFolderModal, setShowNewFolderModal] = useState<boolean>(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState<boolean>(false);
 
@@ -1130,6 +1134,10 @@ export default function App() {
         onTriggerSync={handleTriggerSync}
         isSyncing={isLoadingRepo}
         ghConfig={ghConfig}
+        contentFilter={contentFilter}
+        onContentFilterChange={setContentFilter}
+        completedCount={getCompletedCount(studyProgress)}
+        onToggleMobileSidebar={() => setShowMobileSidebar((prev) => !prev)}
       />
 
       {/* 3. Main Workspace: Sidebar + Explorer Content + Windows 11 Preview Pane */}
