@@ -67,12 +67,12 @@ export const SupportCreatorWidget: React.FC<SupportCreatorWidgetProps> = ({
           title="Click to view full payment details and contribution options"
         >
           {/* Card Top Header */}
-          <div className="px-3.5 py-2.5 bg-gradient-to-r from-rose-50/80 via-white to-neutral-50/80 dark:from-rose-950/30 dark:via-[#222222] dark:to-neutral-900/40 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+          <div className="px-3.5 py-2.5 bg-gradient-to-r from-emerald-50/80 via-white to-stone-50/80 dark:from-emerald-950/30 dark:via-stone-900 dark:to-stone-900/40 border-b border-stone-100 dark:border-stone-800 flex items-center justify-between">
             <div className="flex items-center gap-1.5">
-              <span className="w-5 h-5 rounded-full bg-rose-500 text-white flex items-center justify-center shadow-2xs">
+              <span className="w-5 h-5 rounded-full bg-emerald-600 text-white flex items-center justify-center shadow-2xs">
                 <Heart className="w-3 h-3 fill-white" />
               </span>
-              <span className="text-xs font-bold text-neutral-900 dark:text-neutral-100">
+              <span className="text-xs font-bold text-stone-900 dark:text-stone-100">
                 Support Creator
               </span>
               {hasCustomQr && (
@@ -81,27 +81,16 @@ export const SupportCreatorWidget: React.FC<SupportCreatorWidgetProps> = ({
             </div>
 
             <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-              {/* Owner Edit Button */}
-              {(isOwnerLoggedIn || isAdminActive) ? (
+              {/* Owner Edit Button (Owner Only) */}
+              {(isOwnerLoggedIn || isAdminActive) && (
                 <button
                   onClick={handleOpenEdit}
-                  className="p-1 rounded-md text-neutral-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors"
+                  className="p-1 rounded-md text-stone-400 hover:text-emerald-700 dark:hover:text-emerald-400 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
                   title="Upload or change creator QR"
                 >
                   <Edit3 className="w-3 h-3" />
                 </button>
-              ) : onOpenOwnerLogin ? (
-                <button
-                  onClick={() => {
-                    playNavSound();
-                    onOpenOwnerLogin();
-                  }}
-                  className="p-1 rounded-md text-neutral-400 hover:text-amber-600 dark:hover:text-amber-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors"
-                  title="Owner login to upload or change QR"
-                >
-                  <Edit3 className="w-3 h-3" />
-                </button>
-              ) : null}
+              )}
 
               {/* Minimize to Pill Button */}
               <button
