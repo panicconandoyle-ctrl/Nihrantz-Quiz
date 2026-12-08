@@ -17,6 +17,7 @@ import { UploadQuizModal } from './components/UploadQuizModal';
 import { BatchUploadModal } from './components/BatchUploadModal';
 import { WebNavbar } from './components/WebNavbar';
 import { WebPortalView } from './components/WebPortalView';
+import { EditItemModal } from './components/EditItemModal';
 import { getStudyProgress, markItemOpened, getCompletedCount } from './utils/studyProgress';
 import { NewFolderModal } from './components/NewFolderModal';
 import { OwnerLoginModal } from './components/OwnerLoginModal';
@@ -113,6 +114,7 @@ export default function App() {
   const [showGitHubSync, setShowGitHubSync] = useState<boolean>(false);
   const [showUploadModal, setShowUploadModal] = useState<boolean>(false);
   const [showBatchUploadModal, setShowBatchUploadModal] = useState<boolean>(false);
+  const [editingQuizHtml, setEditingQuizHtml] = useState<QuizItem | null>(null);
   const [contentFilter, setContentFilter] = useState<'all' | 'lesson' | 'quiz'>('all');
   const [studyProgress, setStudyProgress] = useState(() => getStudyProgress());
   const [showMobileSidebar, setShowMobileSidebar] = useState<boolean>(false);
@@ -1182,6 +1184,12 @@ export default function App() {
           }}
           onDeleteQuiz={handleRequestDeleteQuiz}
           onDeleteFolder={handleRequestDeleteFolder}
+          onEditQuizHtml={(quiz) => setEditingQuizHtml(quiz)}
+          selectedTargets={selectedDeleteTargets}
+          onToggleSelectTarget={handleToggleSelectTarget}
+          onSelectAllTargets={handleSelectAllTargets}
+          onClearSelection={handleClearSelection}
+          onRequestDeleteSelected={handleRequestDeleteSelected}
         />
       </div>
 
@@ -1278,6 +1286,14 @@ export default function App() {
           <span>⚡ Fast Upload</span>
         </button>
       )}
+
+      {/* Edit HTML Modal (Owner Only) */}
+      <EditItemModal
+        isOpen={!!editingQuizHtml}
+        quiz={editingQuizHtml}
+        onClose={() => setEditingQuizHtml(null)}
+        onSaved={handleQuizCommitted}
+      />
 
       {/* 9. Create New Folder Modal */}
       <NewFolderModal
