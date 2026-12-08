@@ -15,6 +15,7 @@ import { GitHubSyncModal } from './components/GitHubSyncModal';
 import { DeploymentGuideModal } from './components/DeploymentGuideModal';
 import { UploadQuizModal } from './components/UploadQuizModal';
 import { BatchUploadModal } from './components/BatchUploadModal';
+import { WebNavbar } from './components/WebNavbar';
 import { NewFolderModal } from './components/NewFolderModal';
 import { OwnerLoginModal } from './components/OwnerLoginModal';
 import { AdminConfigModal } from './components/AdminConfigModal';
@@ -1113,70 +1114,22 @@ export default function App() {
         </div>
       )}
 
-      {/* 1. Windows 11 Title Bar with GitHub Live Synchronized status */}
-      <TitleBar
-        currentPath={currentPath}
-        isDark={isDark}
-        onToggleTheme={handleToggleTheme}
-        isSound={isSound}
-        onToggleSound={handleToggleSound}
-        onOpenDonation={() => {
-          setIsDonationEditMode(false);
-          setShowDonation(true);
-        }}
-        onOpenGuide={() => setShowGuide(true)}
-        onOpenGitHubSync={() => setShowGitHubSync(true)}
-        onOpenUpload={handleRequestUpload}
-        isOwnerLoggedIn={isOwnerLoggedIn}
-        onOpenOwnerLogin={() => {
-          setLoginActionReason('');
-          setShowOwnerLoginModal(true);
-        }}
-        onLogoutOwner={handleLogoutOwner}
-        isAdminActive={isAdminActive}
-        onOpenAdminConfig={() => setShowAdminModal(true)}
-        ghConfig={ghConfig}
-        isSyncing={isLoadingRepo}
-        lastSyncTime={lastSyncTime}
-        pendingSyncCount={pendingSyncQuizzes.length}
-        onTriggerSync={handleTriggerSync}
-        onNavigatePath={handleNavigatePath}
-      />
-
-      {/* 2. Ribbon & Command / Breadcrumb Bar with GitHub Sync tools */}
-      <CommandBar
+      {/* Modern Web Navigation Bar */}
+      <WebNavbar
         currentPath={currentPath}
         canGoBack={historyIndex > 0}
-        canGoForward={historyIndex < navHistory.length - 1}
         onGoBack={handleGoBack}
-        onGoForward={handleGoForward}
-        onGoUp={handleGoUp}
-        onRefresh={handleTriggerSync}
         onNavigatePath={handleNavigatePath}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
-        searchScope={searchScope}
-        onToggleSearchScope={() => setSearchScope(prev => (prev === 'current' ? 'global' : 'current'))}
-        viewMode={viewMode}
-        onViewModeChange={handleViewModeChange}
-        sortField={sortField}
-        sortDirection={sortDirection}
-        onSortChange={handleSortChange}
-        onOpenUpload={handleRequestUpload}
+        isDark={isDark}
+        onToggleTheme={handleToggleTheme}
+        onOpenFastUpload={() => setShowBatchUploadModal(true)}
         onOpenNewFolder={handleRequestNewFolder}
-        onExportManifest={handleRequestExportManifest}
-        isOwnerLoggedIn={isOwnerLoggedIn}
-        isAdminActive={isAdminActive}
         onOpenAdminConfig={() => setShowAdminModal(true)}
-        ghConfig={ghConfig}
+        onTriggerSync={handleTriggerSync}
         isSyncing={isLoadingRepo}
-        pendingSyncCount={pendingSyncQuizzes.length}
-        onSyncAllToGitHub={handleSyncAllToGitHub}
-        selectedCount={selectedDeleteTargets.size}
-        onDeleteSelected={handleRequestDeleteSelected}
-        onOpenMultiDelete={handleOpenMultiDelete}
-        showPreviewPane={showPreviewPane}
-        onTogglePreviewPane={handleTogglePreviewPane}
+        ghConfig={ghConfig}
       />
 
       {/* 3. Main Workspace: Sidebar + Explorer Content + Windows 11 Preview Pane */}
