@@ -11,7 +11,9 @@ import {
   BookOpen, 
   Cpu, 
   Globe2, 
-  Layers
+  Layers,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
 import { FolderNode, QuizItem } from '../types';
 import { countFolderQuizzes } from '../data/defaultManifest';
@@ -26,6 +28,9 @@ interface SidebarProps {
   isOpen: boolean;
   onCloseMobile: () => void;
   onDropOnFolder?: (source: { type: 'quiz' | 'folder'; quiz?: QuizItem; folder?: FolderNode }, targetFolderPath: string) => void;
+  isOwner?: boolean;
+  onRenameFolder?: (folder: FolderNode) => void;
+  onDeleteFolder?: (folder: FolderNode) => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -37,6 +42,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isOpen,
   onCloseMobile,
   onDropOnFolder,
+  isOwner = false,
+  onRenameFolder,
+  onDeleteFolder,
 }) => {
   // Track expanded folder paths in the tree
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({
@@ -138,6 +146,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
 
           <span className="truncate flex-1">{node.name}</span>
+
+          {isOwner && (
+            <div className="hidden group-hover:flex items-center gap-0.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+              {onRenameFolder && (
+                <button
+                  onClick={() => onRenameFolder(node)}
+                  className="p-0.5 rounded text-neutral-400 hover:text-emerald-700 hover:bg-neutral-200 dark:hover:bg-neutral-700"
+                  title={`Rename ${node.name}`}
+                >
+                  <Pencil className="w-3 h-3" />
+                </button>
+              )}
+              {onDeleteFolder && (
+                <button
+                  onClick={() => onDeleteFolder(node)}
+                  className="p-0.5 rounded text-neutral-400 hover:text-rose-600 hover:bg-rose-100 dark:hover:bg-rose-950/40"
+                  title={`Delete ${node.name}`}
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Item Count */}
           <span className="text-[11px] text-neutral-400 group-hover:text-neutral-600 dark:group-hover:text-neutral-300 tabular-nums">
