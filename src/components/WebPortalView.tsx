@@ -26,12 +26,12 @@ interface WebPortalViewProps {
 }
 
 const FOLDER_ACCENTS = [
-  'from-indigo-500 to-blue-600',
-  'from-emerald-500 to-teal-600',
-  'from-violet-500 to-purple-600',
+  'from-emerald-600 to-teal-700',
   'from-amber-500 to-orange-600',
-  'from-rose-500 to-pink-600',
-  'from-cyan-500 to-sky-600',
+  'from-teal-600 to-cyan-700',
+  'from-stone-600 to-stone-800',
+  'from-lime-600 to-emerald-700',
+  'from-rose-600 to-red-700',
 ];
 
 function isLessonItem(quiz: QuizItem): boolean {
@@ -95,19 +95,19 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
       : currentFolder.name.replace(/_/g, ' ');
 
   return (
-    <main className="flex-1 overflow-y-auto bg-zinc-50 dark:bg-zinc-950">
+    <main className="flex-1 overflow-y-auto bg-stone-50 dark:bg-stone-950">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-8">
         {/* Hero Banner */}
-        <section className="rounded-2xl bg-gradient-to-r from-indigo-600 via-violet-600 to-purple-600 p-6 sm:p-8 text-white shadow-lg shadow-indigo-600/15 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <section className="rounded-2xl bg-gradient-to-r from-emerald-800 via-teal-800 to-emerald-900 p-6 sm:p-8 text-white shadow-lg shadow-emerald-900/20 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div className="space-y-1.5">
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 text-xs font-medium backdrop-blur-xs">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-400/20 text-amber-200 text-xs font-medium backdrop-blur-xs">
               <Sparkles className="w-3.5 h-3.5" />
               Interactive Learning Hub
             </div>
             <h2 className="text-2xl sm:text-3xl font-bold capitalize tracking-tight">
               {displayFolderName}
             </h2>
-            <p className="text-sm text-indigo-100">
+            <p className="text-sm text-emerald-100">
               {filteredFolders.length > 0 && `${filteredFolders.length} subject${filteredFolders.length > 1 ? 's' : ''}`}
               {filteredFolders.length > 0 && filteredQuizzes.length > 0 && ' · '}
               {filteredQuizzes.length > 0 && `${filteredQuizzes.length} lesson${filteredQuizzes.length > 1 ? 's' : ''} & quiz${filteredQuizzes.length > 1 ? 'zes' : ''}`}
@@ -116,7 +116,7 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
           </div>
           <button
             onClick={onOpenFastUpload}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white text-indigo-700 hover:bg-indigo-50 font-semibold text-sm shadow-sm transition-colors shrink-0"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-amber-400 text-stone-950 hover:bg-amber-300 font-semibold text-sm shadow-sm transition-colors shrink-0"
           >
             <Upload className="w-4 h-4" />
             Upload Lesson / Quiz
@@ -189,8 +189,8 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
                         <span
                           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold ${
                             lesson
-                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                              : 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                              ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                              : 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
                           }`}
                         >
                           {lesson ? <BookOpen className="w-3.5 h-3.5" /> : <HelpCircle className="w-3.5 h-3.5" />}
@@ -220,7 +220,7 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
                       <span className="text-xs text-zinc-500 dark:text-zinc-400">
                         {quiz.estimatedMinutes ? `~${quiz.estimatedMinutes} min` : 'Interactive HTML'}
                       </span>
-                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400 group-hover:translate-x-0.5 transition-transform">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 group-hover:translate-x-0.5 transition-transform">
                         <Play className="w-3.5 h-3.5 fill-current" />
                         {lesson ? 'Open Lesson' : 'Start Quiz'}
                       </span>
