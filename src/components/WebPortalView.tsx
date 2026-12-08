@@ -28,6 +28,7 @@ interface WebPortalViewProps {
   onOpenFolder: (folder: FolderNode) => void;
   onOpenQuiz: (quiz: QuizItem) => void;
   onOpenFastUpload: () => void;
+  isOwner?: boolean;
   onRenameItem?: (target: RenameTarget) => void;
   onMoveItem?: (target: MoveTarget) => void;
   onDeleteQuiz?: (quiz: QuizItem) => void;
@@ -79,6 +80,7 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
   onOpenFolder,
   onOpenQuiz,
   onOpenFastUpload,
+  isOwner = false,
   onRenameItem,
   onMoveItem,
   onDeleteQuiz,
@@ -127,13 +129,15 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
               {filteredFolders.length === 0 && filteredQuizzes.length === 0 && 'No items in this section yet'}
             </p>
           </div>
-          <button
-            onClick={onOpenFastUpload}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-amber-400 text-stone-950 hover:bg-amber-300 font-semibold text-sm shadow-sm transition-colors shrink-0"
-          >
-            <Upload className="w-4 h-4" />
-            Upload Lesson / Quiz
-          </button>
+          {isOwner && (
+            <button
+              onClick={onOpenFastUpload}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-amber-400 text-stone-950 hover:bg-amber-300 font-semibold text-sm shadow-sm transition-colors shrink-0"
+            >
+              <Upload className="w-4 h-4" />
+              Upload Lesson / Quiz
+            </button>
+          )}
         </section>
 
         {/* Subjects / Folders Grid */}
@@ -168,7 +172,7 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-                      {onRenameItem && (
+                      {isOwner && onRenameItem && (
                         <button
                           onClick={() => onRenameItem({ type: 'folder', folder })}
                           className="p-1.5 rounded-lg text-stone-400 hover:text-emerald-700 hover:bg-stone-100 dark:hover:bg-stone-800"
@@ -177,7 +181,7 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
                       )}
-                      {onMoveItem && (
+                      {isOwner && onMoveItem && (
                         <button
                           onClick={() => onMoveItem({ type: 'folder', folder })}
                           className="p-1.5 rounded-lg text-stone-400 hover:text-emerald-700 hover:bg-stone-100 dark:hover:bg-stone-800"
@@ -186,7 +190,7 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
                           <FolderInput className="w-3.5 h-3.5" />
                         </button>
                       )}
-                      {onDeleteFolder && (
+                      {isOwner && onDeleteFolder && (
                         <button
                           onClick={() => onDeleteFolder(folder)}
                           className="p-1.5 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
@@ -260,7 +264,7 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
 
                     <div className="pt-3 border-t border-stone-100 dark:border-stone-800 flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-                        {onRenameItem && (
+                        {isOwner && onRenameItem && (
                           <button
                             onClick={() => onRenameItem({ type: 'quiz', quiz })}
                             className="p-1.5 rounded-lg text-stone-400 hover:text-emerald-700 hover:bg-stone-100 dark:hover:bg-stone-800"
@@ -269,7 +273,7 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
                             <Pencil className="w-3.5 h-3.5" />
                           </button>
                         )}
-                        {onMoveItem && (
+                        {isOwner && onMoveItem && (
                           <button
                             onClick={() => onMoveItem({ type: 'quiz', quiz })}
                             className="p-1.5 rounded-lg text-stone-400 hover:text-emerald-700 hover:bg-stone-100 dark:hover:bg-stone-800"
@@ -278,7 +282,7 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
                             <FolderInput className="w-3.5 h-3.5" />
                           </button>
                         )}
-                        {onDeleteQuiz && (
+                        {isOwner && onDeleteQuiz && (
                           <button
                             onClick={() => onDeleteQuiz(quiz)}
                             className="p-1.5 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
@@ -310,13 +314,15 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
             <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1 mb-5">
               Upload your Lesson or Quiz HTML files to populate this section.
             </p>
-            <button
-              onClick={onOpenFastUpload}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold transition-colors"
-            >
-              <Upload className="w-4 h-4" />
-              Upload HTML Files
-            </button>
+            {isOwner && (
+              <button
+                onClick={onOpenFastUpload}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold transition-colors"
+              >
+                <Upload className="w-4 h-4" />
+                Upload HTML Files
+              </button>
+            )}
           </div>
         )}
       </div>
