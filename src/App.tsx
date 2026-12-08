@@ -717,6 +717,7 @@ export default function App() {
     try {
       localStorage.removeItem('winquiz_owner_auth');
     } catch (e) {}
+    showSyncToast('Signed out of Owner mode', 'info');
   };
 
   // Handle Export Manifest
@@ -1139,7 +1140,7 @@ export default function App() {
         onContentFilterChange={setContentFilter}
         completedCount={getCompletedCount(studyProgress)}
         onToggleMobileSidebar={() => setIsMobileSidebarOpen((prev) => !prev)}
-        isOwner={isOwnerLoggedIn || isAdminActive}
+        isOwner={isOwnerLoggedIn}
         onOpenOwnerLogin={() => {
           setLoginActionReason('');
           setShowOwnerLoginModal(true);
@@ -1173,7 +1174,7 @@ export default function App() {
             setActiveQuiz(quiz);
           }}
           onOpenFastUpload={() => setShowBatchUploadModal(true)}
-          isOwner={isOwnerLoggedIn || isAdminActive}
+          isOwner={isOwnerLoggedIn}
           onRenameItem={handleRequestRenameItem}
           onMoveItem={(target) => {
             setMoveTarget(target);
@@ -1268,7 +1269,7 @@ export default function App() {
       />
 
       {/* Floating Fast Upload Button (Owner Only) */}
-      {(isOwnerLoggedIn || isAdminActive) && (
+      {isOwnerLoggedIn && (
         <button
           onClick={() => setShowBatchUploadModal(true)}
           className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold shadow-lg shadow-emerald-900/30 transition-all"
