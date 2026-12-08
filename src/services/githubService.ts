@@ -907,39 +907,67 @@ export async function renameFolderOnGitHub(
       return { success: true, newFolderPath, movedCount: 0 };
     }
 
-    let movedCount = 0;
+    const branch = cfg.branch || 'main';
+    const headers = {
+      Authorization: `Bearer ${cfg.token}`,
+      Accept: 'application/vnd.github.v3+json',
+      'Content-Type': 'application/json',
+    };
+
+    const refRes = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/ref/heads/${branch}`, { headers });
+    if (!refRes.ok) {
+      return { success: false, error: `Failed to fetch branch ref (${refRes.status})` };
+    }
+    const latestCommitSha: string = (await refRes.json()).object.sha;
+
+    const commitRes = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/commits/${latestCommitSha}`, { headers });
+    if (!commitRes.ok) {
+      return { success: false, error: `Failed to fetch base commit (${commitRes.status})` };
+    }
+    const baseTreeSha: string = (await commitRes.json()).tree.sha;
+
+    const treeEntries: Array<{ path: string; mode: '100644'; type: 'blob'; sha: string | null }> = [];
     for (const file of sourceFiles) {
       const relativePart = file.path.slice(cleanSource.length).replace(/^\//, '');
       const targetFilePath = relativePart ? `${newFolderPath}/${relativePart}` : newFolderPath;
-      const targetFileDir = targetFilePath.includes('/') ? targetFilePath.substring(0, targetFilePath.lastIndexOf('/')) : '';
-      const targetFileName = targetFilePath.split('/').pop() || 'file';
-
-      const rawRes = await fetch(
-        `https://raw.githubusercontent.com/${cfg.owner}/${cfg.repo}/${cfg.branch || 'main'}/${file.path}`,
-        {
-          headers: {
-            Authorization: `Bearer ${cfg.token}`,
-          },
-        }
-      );
-      if (!rawRes.ok) continue;
-      const content = await rawRes.text();
-
-      const commitRes = await commitFileToGitHub(
-        targetFileDir,
-        targetFileName,
-        content,
-        `Rename folder ${cleanSource} to ${newFolderPath}: write ${targetFilePath}`,
-        cfg
-      );
-
-      if (commitRes.success) {
-        await deleteFileFromGitHub(file.path, file.sha, `Remove old path ${file.path} after folder rename`, cfg);
-        movedCount++;
-      }
+      treeEntries.push({ path: targetFilePath, mode: '100644', type: 'blob', sha: file.sha });
+      treeEntries.push({ path: file.path, mode: '100644', type: 'blob', sha: null });
     }
 
-    return { success: true, newFolderPath, movedCount };
+    const newTreeRes = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/trees`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ base_tree: baseTreeSha, tree: treeEntries }),
+    });
+    if (!newTreeRes.ok) {
+      return { success: false, error: `Failed to create tree (${newTreeRes.status})` };
+    }
+    const newTreeSha: string = (await newTreeRes.json()).sha;
+
+    const newCommitRes = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/commits`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        message: `Rename folder ${cleanSource} to ${newFolderPath}`,
+        tree: newTreeSha,
+        parents: [latestCommitSha],
+      }),
+    });
+    if (!newCommitRes.ok) {
+      return { success: false, error: `Failed to create commit (${newCommitRes.status})` };
+    }
+    const newCommitSha: string = (await newCommitRes.json()).sha;
+
+    const patchRes = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/refs/heads/${branch}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ sha: newCommitSha, force: false }),
+    });
+    if (!patchRes.ok) {
+      return { success: false, error: `Failed to update branch (${patchRes.status})` };
+    }
+
+    return { success: true, newFolderPath, movedCount: sourceFiles.length };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Error renaming folder on GitHub';
     return { success: false, error: msg };
