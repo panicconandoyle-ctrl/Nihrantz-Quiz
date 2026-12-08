@@ -655,34 +655,8 @@ export const DonationModal: React.FC<DonationModalProps> = ({
             /* VIEW MODE: Supporters / Public View */
             <>
               {/* Creator Support Intro Message */}
-              <div className="p-3.5 bg-neutral-50 dark:bg-neutral-800/40 rounded-xl border border-neutral-200/80 dark:border-neutral-700/60 text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed">
+              <div className="p-3.5 bg-stone-50 dark:bg-stone-800/40 rounded-xl border border-stone-200/80 dark:border-stone-700/60 text-xs text-stone-600 dark:text-stone-300 leading-relaxed">
                 <p>{supportConfig.message || DEFAULT_CREATOR_SUPPORT.message}</p>
-              </div>
-
-              {/* Suggested Contribution Chips */}
-              <div className="space-y-1.5">
-                <span className="block text-[11px] font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
-                  Suggested Contribution
-                </span>
-                <div className="grid grid-cols-4 gap-2">
-                  {[3, 5, 10, 25].map((amt) => (
-                    <button
-                      key={amt}
-                      onClick={() => {
-                        playNavSound();
-                        setSelectedAmount(amt);
-                      }}
-                      className={`py-1.5 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                        selectedAmount === amt
-                          ? 'bg-rose-600 text-white shadow-2xs scale-102'
-                          : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-700'
-                      }`}
-                    >
-                      <Coffee className="w-3 h-3 text-neutral-400" />
-                      <span>${amt}</span>
-                    </button>
-                  ))}
-                </div>
               </div>
 
               {/* QR Code Display Card */}
