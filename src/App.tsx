@@ -1139,6 +1139,12 @@ export default function App() {
         onContentFilterChange={setContentFilter}
         completedCount={getCompletedCount(studyProgress)}
         onToggleMobileSidebar={() => setIsMobileSidebarOpen((prev) => !prev)}
+        isOwner={isOwnerLoggedIn || isAdminActive}
+        onOpenOwnerLogin={() => {
+          setLoginActionReason('');
+          setShowOwnerLoginModal(true);
+        }}
+        onLogoutOwner={handleLogoutOwner}
       />
 
       {/* Main Web Portal Workspace */}
@@ -1167,6 +1173,7 @@ export default function App() {
             setActiveQuiz(quiz);
           }}
           onOpenFastUpload={() => setShowBatchUploadModal(true)}
+          isOwner={isOwnerLoggedIn || isAdminActive}
           onRenameItem={handleRequestRenameItem}
           onMoveItem={(target) => {
             setMoveTarget(target);
@@ -1260,14 +1267,16 @@ export default function App() {
         }}
       />
 
-      {/* Floating Fast Upload Button */}
-      <button
-        onClick={() => setShowBatchUploadModal(true)}
-        className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold shadow-lg shadow-emerald-900/30 transition-all"
-        title="Fast Upload Lessons & Quizzes to GitHub"
-      >
-        <span>⚡ Fast Upload</span>
-      </button>
+      {/* Floating Fast Upload Button (Owner Only) */}
+      {(isOwnerLoggedIn || isAdminActive) && (
+        <button
+          onClick={() => setShowBatchUploadModal(true)}
+          className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold shadow-lg shadow-emerald-900/30 transition-all"
+          title="Fast Upload Lessons & Quizzes to GitHub"
+        >
+          <span>⚡ Fast Upload</span>
+        </button>
+      )}
 
       {/* 9. Create New Folder Modal */}
       <NewFolderModal
