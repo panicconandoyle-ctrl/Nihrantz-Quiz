@@ -16,6 +16,7 @@ import { DeploymentGuideModal } from './components/DeploymentGuideModal';
 import { UploadQuizModal } from './components/UploadQuizModal';
 import { BatchUploadModal } from './components/BatchUploadModal';
 import { WebNavbar } from './components/WebNavbar';
+import { WebPortalView } from './components/WebPortalView';
 import { getStudyProgress, markItemOpened, getCompletedCount } from './utils/studyProgress';
 import { NewFolderModal } from './components/NewFolderModal';
 import { OwnerLoginModal } from './components/OwnerLoginModal';
@@ -1137,10 +1138,10 @@ export default function App() {
         contentFilter={contentFilter}
         onContentFilterChange={setContentFilter}
         completedCount={getCompletedCount(studyProgress)}
-        onToggleMobileSidebar={() => setShowMobileSidebar((prev) => !prev)}
+        onToggleMobileSidebar={() => setIsMobileSidebarOpen((prev) => !prev)}
       />
 
-      {/* 3. Main Workspace: Sidebar + Explorer Content + Windows 11 Preview Pane */}
+      {/* Main Web Portal Workspace */}
       <div className="flex-1 flex min-h-0 relative">
         <Sidebar
           rootFolder={rootFolder}
@@ -1153,51 +1154,19 @@ export default function App() {
           onDropOnFolder={handleDropOnFolder}
         />
 
-        <ExplorerContent
+        <WebPortalView
           currentFolder={currentFolder}
-          quizzesToDisplay={quizzesToDisplay}
-          subfoldersToDisplay={subfoldersToDisplay}
-          viewMode={viewMode}
+          folders={subfoldersToDisplay}
+          quizzes={quizzesToDisplay}
+          contentFilter={contentFilter}
           searchQuery={searchQuery}
-          onNavigatePath={handleNavigatePath}
-          onOpenQuiz={(quiz) => setActiveQuiz(quiz)}
-          favorites={favorites}
-          onToggleFavorite={handleToggleFavorite}
-          completedQuizzes={completedQuizzes}
-          canManageItems={isOwnerLoggedIn || isAdminActive}
-          onRequestDeleteQuiz={handleRequestDeleteQuiz}
-          onRequestDeleteFolder={handleRequestDeleteFolder}
-          onSyncQuizToGitHub={handleSyncQuizToGitHub}
-          ghConfig={ghConfig}
-          onDropOnFolder={handleDropOnFolder}
-          onRequestMoveItem={(target) => {
-            setMoveTarget(target);
-            setShowMoveModal(true);
+          studyProgress={studyProgress}
+          onOpenFolder={(folder) => handleNavigatePath(folder.path)}
+          onOpenQuiz={(quiz) => {
+            setStudyProgress(markItemOpened(quiz.id));
+            setActiveQuiz(quiz);
           }}
-          onRequestRenameItem={handleRequestRenameItem}
-          onDropExternalFile={handleDropExternalFile}
-          selectedTargets={selectedDeleteTargets}
-          onToggleSelectTarget={handleToggleSelectTarget}
-          onSelectAllTargets={handleSelectAllTargets}
-          onClearSelection={handleClearSelection}
-          onRequestDeleteSelected={handleRequestDeleteSelected}
-          selectedItem={selectedItem}
-          onSelectItem={setSelectedItem}
-        />
-
-        {/* Windows 11 Style Toggleable Preview Pane (Alt + P) */}
-        <PreviewPane
-          isOpen={showPreviewPane}
-          onClose={() => handleTogglePreviewPane()}
-          selectedItem={selectedItem}
-          onOpenQuiz={(quiz) => setActiveQuiz(quiz)}
-          onNavigatePath={handleNavigatePath}
-          completedQuizzes={completedQuizzes}
-          ghConfig={ghConfig}
-          canManageItems={isOwnerLoggedIn || isAdminActive}
-          onRequestRenameItem={handleRequestRenameItem}
-          onRequestDeleteQuiz={handleRequestDeleteQuiz}
-          onRequestDeleteFolder={handleRequestDeleteFolder}
+          onOpenFastUpload={() => setShowBatchUploadModal(true)}
         />
       </div>
 
