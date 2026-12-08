@@ -59,7 +59,7 @@ export const WebNavbar: React.FC<WebNavbarProps> = ({
   const pathParts = currentPath.split('/').filter(Boolean);
 
   return (
-    <header className="sticky top-0 z-30 border-b border-zinc-200 dark:border-zinc-800 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md">
+    <header className="sticky top-0 z-30 border-b border-stone-200 dark:border-stone-800 bg-stone-50/90 dark:bg-stone-950/90 backdrop-blur-md">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
         {/* Brand */}
         <div className="flex items-center gap-2 sm:gap-3 shrink-0">
@@ -76,14 +76,14 @@ export const WebNavbar: React.FC<WebNavbarProps> = ({
             onClick={() => onNavigatePath('quizzes')}
             className="flex items-center gap-2.5 text-left group"
           >
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 to-purple-600 flex items-center justify-center text-white shadow-sm">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-600 to-teal-700 flex items-center justify-center text-white shadow-sm">
               <BookOpen className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="text-base font-bold text-zinc-900 dark:text-zinc-100 leading-tight group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
+              <h1 className="text-base font-bold text-stone-900 dark:text-stone-100 leading-tight group-hover:text-emerald-700 dark:group-hover:text-emerald-400 transition-colors">
                 Nihrantz Quiz
               </h1>
-              <p className="text-[11px] text-zinc-500 dark:text-zinc-400 hidden sm:block">
+              <p className="text-[11px] text-stone-500 dark:text-stone-400 hidden sm:block">
                 Lessons &amp; Interactive Quizzes
               </p>
             </div>
@@ -106,7 +106,7 @@ export const WebNavbar: React.FC<WebNavbarProps> = ({
         <div className="flex items-center gap-2 shrink-0">
           <button
             onClick={onOpenFastUpload}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold shadow-sm transition-colors"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold shadow-sm transition-colors"
             title="Upload Lessons & Quiz HTML"
           >
             <Zap className="w-4 h-4" />
@@ -192,8 +192,8 @@ export const WebNavbar: React.FC<WebNavbarProps> = ({
                 onClick={() => onContentFilterChange(f)}
                 className={`px-2.5 py-1 rounded-md text-xs font-medium capitalize transition-colors ${
                   contentFilter === f
-                    ? 'bg-white dark:bg-zinc-800 text-indigo-600 dark:text-indigo-400 shadow-xs'
-                    : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                    ? 'bg-white dark:bg-stone-800 text-emerald-700 dark:text-emerald-400 shadow-xs'
+                    : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
                 }`}
               >
                 {f === 'all' ? 'All' : f === 'lesson' ? 'Lessons' : 'Quizzes'}
