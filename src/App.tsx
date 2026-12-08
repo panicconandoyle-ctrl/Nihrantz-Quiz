@@ -269,32 +269,8 @@ export default function App() {
 
     const localQuizzes = getAllQuizzes(localManifest.folders[0] || defaultManifest.folders[0]);
 
-    // 3. Merge: If we have GitHub tree, merge any local quizzes not present in remote
+    // 3. When GitHub tree is fetched, use it as the live source of truth (so deletions stay deleted)
     if (gitHubRoot) {
-      const remoteQuizzes = getAllQuizzes(gitHubRoot);
-      const remotePaths = new Set(remoteQuizzes.map(q => q.path.toLowerCase()));
-
-      for (const lq of localQuizzes) {
-        if (!remotePaths.has(lq.path.toLowerCase())) {
-          // Local quiz needs sync to GitHub! Find or create target folder in gitHubRoot
-          const folderParts = lq.path.split('/');
-          folderParts.pop(); // remove filename
-          const targetPath = folderParts.join('/') || 'quizzes';
-
-          let targetFolder = findFolderByPath(gitHubRoot, targetPath);
-          if (!targetFolder) {
-            targetFolder = gitHubRoot;
-          }
-
-          targetFolder.quizzes = targetFolder.quizzes || [];
-          targetFolder.quizzes.push({
-            ...lq,
-            syncStatus: 'pending_sync',
-            isUploaded: true,
-          });
-        }
-      }
-
       const mergedManifest: QuizManifest = {
         name: `${currentCfg.owner}/${currentCfg.repo} Quizzes`,
         version: 'GitHub Live Synchronized',
@@ -1161,6 +1137,9 @@ export default function App() {
           isOpen={isMobileSidebarOpen}
           onCloseMobile={() => setIsMobileSidebarOpen(false)}
           onDropOnFolder={handleDropOnFolder}
+          isOwner={isOwnerLoggedIn}
+          onRenameFolder={(folder) => handleRequestRenameItem({ type: 'folder', folder })}
+          onDeleteFolder={handleRequestDeleteFolder}
         />
 
         <WebPortalView
