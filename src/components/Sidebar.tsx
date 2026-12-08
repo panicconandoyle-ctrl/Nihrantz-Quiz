@@ -97,11 +97,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
     } catch (err) {}
   };
 
+  const countFolderItemsRecursive = (folder: FolderNode): number => {
+    let count = (folder.quizzes?.length || 0) + (folder.folders?.length || 0);
+    if (folder.folders) {
+      for (const sub of folder.folders) {
+        count += countFolderItemsRecursive(sub);
+      }
+    }
+    return count;
+  };
+
   const renderFolderTreeNode = (node: FolderNode, level: number = 0) => {
     const isExpanded = !!expandedFolders[node.path];
     const isSelected = currentPath === node.path;
     const hasChildren = node.folders && node.folders.length > 0;
-    const totalCount = countFolderQuizzes(node);
+    const totalCount = countFolderItemsRecursive(node);
     const isDragOver = dragOverPath === node.path;
 
     return (
