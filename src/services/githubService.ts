@@ -1269,6 +1269,110 @@ export async function syncLocalQuizToGitHub(
   );
 }
 
+/**
+ * Fast batch commit using the GitHub Git Data API (Trees + Commit + Ref update).
+ * Uploads multiple files in a single commit instead of sequential GET + PUT per file.
+ */
+export async function batchCommitFilesToGitHub(
+  files: Array<{ path: string; content: string }>,
+  commitMessage: string,
+  config?: GitHubConfig
+): Promise<{ success: boolean; commitUrl?: string; error?: string; count?: number }> {
+  const cfg = config || getStoredGithubConfig();
+  if (!cfg.token) {
+    return { success: false, error: 'GitHub Personal Access Token is required to commit files to GitHub.' };
+  }
+  if (files.length === 0) {
+    return { success: true, count: 0 };
+  }
+
+  const branch = cfg.branch || 'main';
+  const headers = {
+    Authorization: `Bearer ${cfg.token}`,
+    Accept: 'application/vnd.github.v3+json',
+    'Content-Type': 'application/json',
+  };
+
+  try {
+    // 1. Get latest commit SHA on branch
+    const refRes = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/ref/heads/${branch}`, { headers });
+    if (!refRes.ok) {
+      const err = await refRes.json().catch(() => ({}));
+      return { success: false, error: err.message || `Failed to fetch branch ref (${refRes.status})` };
+    }
+    const refData = await refRes.json();
+    const latestCommitSha: string = refData.object.sha;
+
+    // 2. Get base tree SHA from latest commit
+    const commitRes = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/commits/${latestCommitSha}`, { headers });
+    if (!commitRes.ok) {
+      return { success: false, error: `Failed to fetch base commit (${commitRes.status})` };
+    }
+    const commitData = await commitRes.json();
+    const baseTreeSha: string = commitData.tree.sha;
+
+    // 3. Create a new tree with all files in one request
+    const treeEntries = files.map((f) => ({
+      path: f.path.replace(/^\/+|\/+$/g, ''),
+      mode: '100644' as const,
+      type: 'blob' as const,
+      content: f.content,
+    }));
+
+    const treeRes = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/trees`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        base_tree: baseTreeSha,
+        tree: treeEntries,
+      }),
+    });
+    if (!treeRes.ok) {
+      const err = await treeRes.json().catch(() => ({}));
+      return { success: false, error: err.message || `Failed to create Git tree (${treeRes.status})` };
+    }
+    const treeData = await treeRes.json();
+
+    // 4. Create the single commit
+    const newCommitRes = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/commits`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        message: commitMessage,
+        tree: treeData.sha,
+        parents: [latestCommitSha],
+      }),
+    });
+    if (!newCommitRes.ok) {
+      const err = await newCommitRes.json().catch(() => ({}));
+      return { success: false, error: err.message || `Failed to create commit (${newCommitRes.status})` };
+    }
+    const newCommitData = await newCommitRes.json();
+
+    // 5. Update branch ref
+    const updateRefRes = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/refs/heads/${branch}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({
+        sha: newCommitData.sha,
+        force: false,
+      }),
+    });
+    if (!updateRefRes.ok) {
+      const err = await updateRefRes.json().catch(() => ({}));
+      return { success: false, error: err.message || `Failed to update branch ref (${updateRefRes.status})` };
+    }
+
+    return {
+      success: true,
+      commitUrl: `https://github.com/${cfg.owner}/${cfg.repo}/commit/${newCommitData.sha}`,
+      count: files.length,
+    };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Batch commit failed' };
+  }
+}
+
 function ensureFolderExists(root: FolderNode, parts: string[]): FolderNode {
   let curr = root;
   let cumulative = root.path;
