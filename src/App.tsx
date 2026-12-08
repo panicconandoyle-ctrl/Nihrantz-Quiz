@@ -1167,6 +1167,13 @@ export default function App() {
             setActiveQuiz(quiz);
           }}
           onOpenFastUpload={() => setShowBatchUploadModal(true)}
+          onRenameItem={handleRequestRenameItem}
+          onMoveItem={(target) => {
+            setMoveTarget(target);
+            setShowMoveModal(true);
+          }}
+          onDeleteQuiz={handleRequestDeleteQuiz}
+          onDeleteFolder={handleRequestDeleteFolder}
         />
       </div>
 
