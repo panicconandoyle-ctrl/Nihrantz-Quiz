@@ -70,7 +70,7 @@ function cleanDisplayTitle(quiz: QuizItem): string {
 }
 
 function countItemsRecursive(folder: FolderNode): number {
-  let count = folder.quizzes?.length || 0;
+  let count = (folder.quizzes?.length || 0) + (folder.folders?.length || 0);
   if (folder.folders) {
     for (const sub of folder.folders) {
       count += countItemsRecursive(sub);
