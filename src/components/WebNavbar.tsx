@@ -10,6 +10,8 @@ import {
   ArrowLeft,
   FolderPlus,
   Github,
+  Menu,
+  CheckCircle2,
 } from 'lucide-react';
 import { GitHubConfig } from '../services/githubService';
 
@@ -28,6 +30,10 @@ interface WebNavbarProps {
   onTriggerSync: () => void;
   isSyncing: boolean;
   ghConfig: GitHubConfig;
+  contentFilter: 'all' | 'lesson' | 'quiz';
+  onContentFilterChange: (filter: 'all' | 'lesson' | 'quiz') => void;
+  completedCount: number;
+  onToggleMobileSidebar?: () => void;
 }
 
 export const WebNavbar: React.FC<WebNavbarProps> = ({
@@ -45,6 +51,10 @@ export const WebNavbar: React.FC<WebNavbarProps> = ({
   onTriggerSync,
   isSyncing,
   ghConfig,
+  contentFilter,
+  onContentFilterChange,
+  completedCount,
+  onToggleMobileSidebar,
 }) => {
   const pathParts = currentPath.split('/').filter(Boolean);
 
@@ -52,7 +62,16 @@ export const WebNavbar: React.FC<WebNavbarProps> = ({
     <header className="sticky top-0 z-30 border-b border-zinc-200 dark:border-zinc-800 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
         {/* Brand */}
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          {onToggleMobileSidebar && (
+            <button
+              onClick={onToggleMobileSidebar}
+              className="md:hidden p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              title="Toggle Folders"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+          )}
           <button
             onClick={() => onNavigatePath('quizzes')}
             className="flex items-center gap-2.5 text-left group"
@@ -129,37 +148,64 @@ export const WebNavbar: React.FC<WebNavbarProps> = ({
         </div>
       </div>
 
-      {/* Breadcrumb bar */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2 border-t border-zinc-100 dark:border-zinc-900 flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400 overflow-x-auto">
-        {canGoBack && (
-          <button
-            onClick={onGoBack}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 font-medium shrink-0"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Back
-          </button>
-        )}
-        <div className="flex items-center gap-1.5">
-          {pathParts.map((part, idx) => {
-            const fullPath = pathParts.slice(0, idx + 1).join('/');
-            const isLast = idx === pathParts.length - 1;
-            return (
-              <React.Fragment key={fullPath}>
-                {idx > 0 && <span className="text-zinc-300 dark:text-zinc-700">/</span>}
-                <button
-                  onClick={() => onNavigatePath(fullPath)}
-                  className={`px-2 py-0.5 rounded-md transition-colors ${
-                    isLast
-                      ? 'font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40'
-                      : 'hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
-                  }`}
-                >
-                  {part}
-                </button>
-              </React.Fragment>
-            );
-          })}
+      {/* Breadcrumb + Filter Pills bar */}
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2 border-t border-zinc-100 dark:border-zinc-900 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+        <div className="flex items-center gap-2 overflow-x-auto">
+          {canGoBack && (
+            <button
+              onClick={onGoBack}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 font-medium shrink-0"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back
+            </button>
+          )}
+          <div className="flex items-center gap-1.5">
+            {pathParts.map((part, idx) => {
+              const fullPath = pathParts.slice(0, idx + 1).join('/');
+              const isLast = idx === pathParts.length - 1;
+              return (
+                <React.Fragment key={fullPath}>
+                  {idx > 0 && <span className="text-zinc-300 dark:text-zinc-700">/</span>}
+                  <button
+                    onClick={() => onNavigatePath(fullPath)}
+                    className={`px-2 py-0.5 rounded-md transition-colors ${
+                      isLast
+                        ? 'font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40'
+                        : 'hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
+                    }`}
+                  >
+                    {part}
+                  </button>
+                </React.Fragment>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Filter Pills & Progress */}
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="inline-flex rounded-lg bg-zinc-100 dark:bg-zinc-900 p-0.5 border border-zinc-200 dark:border-zinc-800">
+            {(['all', 'lesson', 'quiz'] as const).map((f) => (
+              <button
+                key={f}
+                onClick={() => onContentFilterChange(f)}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium capitalize transition-colors ${
+                  contentFilter === f
+                    ? 'bg-white dark:bg-zinc-800 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                    : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                }`}
+              >
+                {f === 'all' ? 'All' : f === 'lesson' ? 'Lessons' : 'Quizzes'}
+              </button>
+            ))}
+          </div>
+          {completedCount > 0 && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-medium">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              {completedCount} studied
+            </span>
+          )}
         </div>
       </div>
     </header>
