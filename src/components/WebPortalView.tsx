@@ -9,9 +9,14 @@ import {
   Sparkles,
   Upload,
   FileText,
+  Pencil,
+  FolderInput,
+  Trash2,
 } from 'lucide-react';
 import { FolderNode, QuizItem } from '../types';
 import { StudyProgressMap } from '../utils/studyProgress';
+import { MoveTarget } from './MoveItemModal';
+import { RenameTarget } from './RenameItemModal';
 
 interface WebPortalViewProps {
   currentFolder: FolderNode;
@@ -23,6 +28,10 @@ interface WebPortalViewProps {
   onOpenFolder: (folder: FolderNode) => void;
   onOpenQuiz: (quiz: QuizItem) => void;
   onOpenFastUpload: () => void;
+  onRenameItem?: (target: RenameTarget) => void;
+  onMoveItem?: (target: MoveTarget) => void;
+  onDeleteQuiz?: (quiz: QuizItem) => void;
+  onDeleteFolder?: (folder: FolderNode) => void;
 }
 
 const FOLDER_ACCENTS = [
@@ -70,6 +79,10 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
   onOpenFolder,
   onOpenQuiz,
   onOpenFastUpload,
+  onRenameItem,
+  onMoveItem,
+  onDeleteQuiz,
+  onDeleteFolder,
 }) => {
   const q = searchQuery.trim().toLowerCase();
 
@@ -134,10 +147,10 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
                 const total = countItemsRecursive(folder);
                 const accent = FOLDER_ACCENTS[idx % FOLDER_ACCENTS.length];
                 return (
-                  <button
+                  <div
                     key={folder.path}
                     onClick={() => onOpenFolder(folder)}
-                    className="group text-left p-5 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:border-indigo-400 dark:hover:border-indigo-500 hover:shadow-md transition-all flex items-center justify-between gap-4"
+                    className="group cursor-pointer text-left p-5 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 hover:border-emerald-500 dark:hover:border-emerald-500 hover:shadow-md transition-all flex items-center justify-between gap-3"
                   >
                     <div className="flex items-center gap-4 min-w-0">
                       <div
@@ -146,16 +159,45 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
                         <Folder className="w-6 h-6" />
                       </div>
                       <div className="min-w-0">
-                        <h4 className="text-base font-semibold text-zinc-900 dark:text-zinc-100 truncate capitalize group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
+                        <h4 className="text-base font-semibold text-stone-900 dark:text-stone-100 truncate capitalize group-hover:text-emerald-700 dark:group-hover:text-emerald-400 transition-colors">
                           {folder.name.replace(/_/g, ' ')}
                         </h4>
-                        <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                        <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
                           {total} {total === 1 ? 'item' : 'items'}
                         </p>
                       </div>
                     </div>
-                    <ChevronRight className="w-5 h-5 text-zinc-400 group-hover:text-indigo-500 group-hover:translate-x-0.5 transition-all shrink-0" />
-                  </button>
+                    <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                      {onRenameItem && (
+                        <button
+                          onClick={() => onRenameItem({ type: 'folder', folder })}
+                          className="p-1.5 rounded-lg text-stone-400 hover:text-emerald-700 hover:bg-stone-100 dark:hover:bg-stone-800"
+                          title="Rename folder"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {onMoveItem && (
+                        <button
+                          onClick={() => onMoveItem({ type: 'folder', folder })}
+                          className="p-1.5 rounded-lg text-stone-400 hover:text-emerald-700 hover:bg-stone-100 dark:hover:bg-stone-800"
+                          title="Move folder"
+                        >
+                          <FolderInput className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {onDeleteFolder && (
+                        <button
+                          onClick={() => onDeleteFolder(folder)}
+                          className="p-1.5 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                          title="Delete folder"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <ChevronRight className="w-4 h-4 text-stone-400 ml-0.5" />
+                    </div>
+                  </div>
                 );
               })}
             </div>
@@ -216,10 +258,36 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
                       )}
                     </div>
 
-                    <div className="pt-3 border-t border-zinc-100 dark:border-zinc-800 flex items-center justify-between">
-                      <span className="text-xs text-zinc-500 dark:text-zinc-400">
-                        {quiz.estimatedMinutes ? `~${quiz.estimatedMinutes} min` : 'Interactive HTML'}
-                      </span>
+                    <div className="pt-3 border-t border-stone-100 dark:border-stone-800 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                        {onRenameItem && (
+                          <button
+                            onClick={() => onRenameItem({ type: 'quiz', quiz })}
+                            className="p-1.5 rounded-lg text-stone-400 hover:text-emerald-700 hover:bg-stone-100 dark:hover:bg-stone-800"
+                            title="Rename"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {onMoveItem && (
+                          <button
+                            onClick={() => onMoveItem({ type: 'quiz', quiz })}
+                            className="p-1.5 rounded-lg text-stone-400 hover:text-emerald-700 hover:bg-stone-100 dark:hover:bg-stone-800"
+                            title="Move"
+                          >
+                            <FolderInput className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {onDeleteQuiz && (
+                          <button
+                            onClick={() => onDeleteQuiz(quiz)}
+                            className="p-1.5 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                            title="Delete"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 group-hover:translate-x-0.5 transition-transform">
                         <Play className="w-3.5 h-3.5 fill-current" />
                         {lesson ? 'Open Lesson' : 'Start Quiz'}
