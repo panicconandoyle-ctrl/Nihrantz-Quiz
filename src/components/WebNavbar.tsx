@@ -12,6 +12,8 @@ import {
   Github,
   Menu,
   CheckCircle2,
+  Lock,
+  LogOut,
 } from 'lucide-react';
 import { GitHubConfig } from '../services/githubService';
 
@@ -34,6 +36,9 @@ interface WebNavbarProps {
   onContentFilterChange: (filter: 'all' | 'lesson' | 'quiz') => void;
   completedCount: number;
   onToggleMobileSidebar?: () => void;
+  isOwner: boolean;
+  onOpenOwnerLogin: () => void;
+  onLogoutOwner: () => void;
 }
 
 export const WebNavbar: React.FC<WebNavbarProps> = ({
@@ -55,6 +60,9 @@ export const WebNavbar: React.FC<WebNavbarProps> = ({
   onContentFilterChange,
   completedCount,
   onToggleMobileSidebar,
+  isOwner,
+  onOpenOwnerLogin,
+  onLogoutOwner,
 }) => {
   const pathParts = currentPath.split('/').filter(Boolean);
 
@@ -104,43 +112,66 @@ export const WebNavbar: React.FC<WebNavbarProps> = ({
 
         {/* Actions */}
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            onClick={onOpenFastUpload}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold shadow-sm transition-colors"
-            title="Upload Lessons & Quiz HTML"
-          >
-            <Zap className="w-4 h-4" />
-            <span className="hidden sm:inline">Upload HTML</span>
-          </button>
+          {isOwner && (
+            <>
+              <button
+                onClick={onOpenFastUpload}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold shadow-sm transition-colors"
+                title="Upload Lessons & Quiz HTML"
+              >
+                <Zap className="w-4 h-4" />
+                <span className="hidden sm:inline">Upload HTML</span>
+              </button>
 
-          <button
-            onClick={onOpenNewFolder}
-            className="p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
-            title="New Folder"
-          >
-            <FolderPlus className="w-4 h-4" />
-          </button>
+              <button
+                onClick={onOpenNewFolder}
+                className="p-2 rounded-xl border border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
+                title="New Folder"
+              >
+                <FolderPlus className="w-4 h-4" />
+              </button>
+
+              <button
+                onClick={onOpenAdminConfig}
+                className="p-2 rounded-xl border border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
+                title="GitHub Settings"
+              >
+                <Github className="w-4 h-4" />
+              </button>
+            </>
+          )}
 
           <button
             onClick={onTriggerSync}
             disabled={isSyncing}
-            className="p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors disabled:opacity-50"
+            className="p-2 rounded-xl border border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors disabled:opacity-50"
             title={`Refresh from GitHub (${ghConfig.owner}/${ghConfig.repo})`}
           >
-            <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin text-indigo-500' : ''}`} />
+            <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin text-emerald-600' : ''}`} />
           </button>
 
-          <button
-            onClick={onOpenAdminConfig}
-            className="p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
-            title="GitHub Settings"
-          >
-            <Github className="w-4 h-4" />
-          </button>
+          {isOwner ? (
+            <button
+              onClick={onLogoutOwner}
+              className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors"
+              title="Sign out of Owner mode"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Owner</span>
+            </button>
+          ) : (
+            <button
+              onClick={onOpenOwnerLogin}
+              className="p-2 rounded-xl border border-stone-200 dark:border-stone-800 text-stone-500 dark:text-stone-400 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
+              title="Owner Login"
+            >
+              <Lock className="w-4 h-4" />
+            </button>
+          )}
 
           <button
             onClick={onToggleTheme}
-            className="p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+            className="p-2 rounded-xl border border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
             title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
           >
             {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
