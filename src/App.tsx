@@ -1256,7 +1256,7 @@ export default function App() {
       {/* Floating Fast Upload Button */}
       <button
         onClick={() => setShowBatchUploadModal(true)}
-        className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold shadow-lg shadow-indigo-600/30 transition-all"
+        className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold shadow-lg shadow-emerald-900/30 transition-all"
         title="Fast Upload Lessons & Quizzes to GitHub"
       >
         <span>⚡ Fast Upload</span>
