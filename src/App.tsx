@@ -279,6 +279,7 @@ export default function App() {
       };
 
       setManifest(mergedManifest);
+      setCurrentPath((prev) => (prev === 'quizzes' && gitHubRoot.path !== 'quizzes' ? gitHubRoot.path : prev));
       setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
       if (!isSilent) setIsLoadingRepo(false);
       return;
