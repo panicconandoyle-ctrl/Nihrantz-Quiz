@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Folder, 
   FolderOpen, 
@@ -46,14 +46,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRenameFolder,
   onDeleteFolder,
 }) => {
-  // Track expanded folder paths in the tree
-  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({
-    'quizzes': true,
-    'quizzes/science': true,
-    'quizzes/history': true,
-    'quizzes/computer_science': true,
-    'quizzes/geography': true,
-  });
+  // Track expanded folder paths in the tree (always expand current root dynamically)
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>(() => ({
+    [rootFolder.path]: true,
+  }));
+
+  useEffect(() => {
+    setExpandedFolders((prev) => {
+      if (prev[rootFolder.path]) return prev;
+      return { ...prev, [rootFolder.path]: true };
+    });
+  }, [rootFolder.path]);
 
   const [dragOverPath, setDragOverPath] = useState<string | null>(null);
 
@@ -157,12 +160,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           <span className="truncate flex-1">{node.name}</span>
 
-          {isOwner && (
-            <div className="hidden group-hover:flex items-center gap-0.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+          {isOwner && node.path !== '' && (
+            <div
+              className={`${isSelected ? 'flex' : 'hidden group-hover:flex'} items-center gap-0.5 shrink-0`}
+              onClick={(e) => e.stopPropagation()}
+            >
               {onRenameFolder && (
                 <button
                   onClick={() => onRenameFolder(node)}
-                  className="p-0.5 rounded text-neutral-400 hover:text-emerald-700 hover:bg-neutral-200 dark:hover:bg-neutral-700"
+                  className="p-0.5 rounded text-neutral-500 hover:text-emerald-700 hover:bg-neutral-200 dark:hover:bg-neutral-700"
                   title={`Rename ${node.name}`}
                 >
                   <Pencil className="w-3 h-3" />
@@ -171,7 +177,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {onDeleteFolder && (
                 <button
                   onClick={() => onDeleteFolder(node)}
-                  className="p-0.5 rounded text-neutral-400 hover:text-rose-600 hover:bg-rose-100 dark:hover:bg-rose-950/40"
+                  className="p-0.5 rounded text-neutral-500 hover:text-rose-600 hover:bg-rose-100 dark:hover:bg-rose-950/40"
                   title={`Delete ${node.name}`}
                 >
                   <Trash2 className="w-3 h-3" />
@@ -222,66 +228,49 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <button
                 onClick={() => {
                   playNavSound();
-                  onNavigatePath('quizzes');
+                  onNavigatePath(rootFolder.path);
                   onCloseMobile();
                 }}
                 className={`w-full flex items-center gap-2 py-1.5 px-2 rounded-md transition-colors text-xs text-left ${
-                  currentPath === 'quizzes'
+                  currentPath === rootFolder.path
                     ? 'bg-blue-100/80 dark:bg-blue-900/40 text-blue-900 dark:text-blue-100 font-semibold'
                     : 'hover:bg-neutral-200/70 dark:hover:bg-neutral-800/70 text-neutral-700 dark:text-neutral-300'
                 }`}
               >
                 <HardDrive className="w-4 h-4 text-blue-500 shrink-0" />
-                <span>All Quizzes (Root)</span>
+                <span className="truncate">{rootFolder.name || 'Library'} (Root)</span>
               </button>
 
-              <button
-                onClick={() => {
-                  playNavSound();
-                  onNavigatePath('quizzes/science');
-                  onCloseMobile();
-                }}
-                className={`w-full flex items-center gap-2 py-1.5 px-2 rounded-md transition-colors text-xs text-left ${
-                  currentPath === 'quizzes/science'
-                    ? 'bg-blue-100/80 dark:bg-blue-900/40 text-blue-900 dark:text-blue-100 font-semibold'
-                    : 'hover:bg-neutral-200/70 dark:hover:bg-neutral-800/70 text-neutral-700 dark:text-neutral-300'
-                }`}
-              >
-                <FlaskConical className="w-4 h-4 text-emerald-500 shrink-0" />
-                <span>Science</span>
-              </button>
-
-              <button
-                onClick={() => {
-                  playNavSound();
-                  onNavigatePath('quizzes/history');
-                  onCloseMobile();
-                }}
-                className={`w-full flex items-center gap-2 py-1.5 px-2 rounded-md transition-colors text-xs text-left ${
-                  currentPath === 'quizzes/history'
-                    ? 'bg-blue-100/80 dark:bg-blue-900/40 text-blue-900 dark:text-blue-100 font-semibold'
-                    : 'hover:bg-neutral-200/70 dark:hover:bg-neutral-800/70 text-neutral-700 dark:text-neutral-300'
-                }`}
-              >
-                <BookOpen className="w-4 h-4 text-amber-500 shrink-0" />
-                <span>History</span>
-              </button>
-
-              <button
-                onClick={() => {
-                  playNavSound();
-                  onNavigatePath('quizzes/computer_science');
-                  onCloseMobile();
-                }}
-                className={`w-full flex items-center gap-2 py-1.5 px-2 rounded-md transition-colors text-xs text-left ${
-                  currentPath === 'quizzes/computer_science'
-                    ? 'bg-blue-100/80 dark:bg-blue-900/40 text-blue-900 dark:text-blue-100 font-semibold'
-                    : 'hover:bg-neutral-200/70 dark:hover:bg-neutral-800/70 text-neutral-700 dark:text-neutral-300'
-                }`}
-              >
-                <Cpu className="w-4 h-4 text-indigo-500 shrink-0" />
-                <span>Computer Science</span>
-              </button>
+              {(rootFolder.folders || []).slice(0, 4).map((folder, idx) => {
+                const iconClass =
+                  idx === 0
+                    ? 'text-emerald-500'
+                    : idx === 1
+                    ? 'text-amber-500'
+                    : idx === 2
+                    ? 'text-indigo-500'
+                    : 'text-teal-500';
+                const IconComp =
+                  idx === 0 ? FlaskConical : idx === 1 ? BookOpen : idx === 2 ? Cpu : Layers;
+                return (
+                  <button
+                    key={folder.path}
+                    onClick={() => {
+                      playNavSound();
+                      onNavigatePath(folder.path);
+                      onCloseMobile();
+                    }}
+                    className={`w-full flex items-center gap-2 py-1.5 px-2 rounded-md transition-colors text-xs text-left ${
+                      currentPath === folder.path
+                        ? 'bg-blue-100/80 dark:bg-blue-900/40 text-blue-900 dark:text-blue-100 font-semibold'
+                        : 'hover:bg-neutral-200/70 dark:hover:bg-neutral-800/70 text-neutral-700 dark:text-neutral-300'
+                    }`}
+                  >
+                    <IconComp className={`w-4 h-4 ${iconClass} shrink-0`} />
+                    <span className="truncate capitalize">{folder.name.replace(/_/g, ' ')}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 

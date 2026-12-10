@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { X, Upload, FileCode, Check, AlertCircle, Zap, FolderPlus, BookOpen, HelpCircle, Trash2 } from 'lucide-react';
 import { FolderNode, QuizItem } from '../types';
 import { batchCommitFilesToGitHub, getStoredGithubConfig, hasAdminToken } from '../services/githubService';
@@ -19,7 +19,7 @@ interface BatchUploadModalProps {
   rootFolder: FolderNode;
   currentPath: string;
   onFilesUploaded?: (targetFolderPath: string, items: QuizItem[]) => void;
-  onGitHubCommitted?: () => void;
+  onGitHubCommitted?: (treeSha?: string) => void;
   onOpenAdminConfig?: () => void;
 }
 
@@ -33,7 +33,7 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
   onOpenAdminConfig,
 }) => {
   const [stagedFiles, setStagedFiles] = useState<StagedHtmlFile[]>([]);
-  const [targetFolder, setTargetFolder] = useState<string>(currentPath || 'quizzes');
+  const [targetFolder, setTargetFolder] = useState<string>(currentPath || rootFolder.path || 'quizzes');
   const [customFolder, setCustomFolder] = useState<string>('');
   const [useCustomFolder, setUseCustomFolder] = useState<boolean>(false);
   const [commitMessage, setCommitMessage] = useState<string>('Add lessons & quizzes via Fast Batch Sync');
@@ -42,6 +42,12 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setTargetFolder(currentPath || rootFolder.path || 'quizzes');
+    }
+  }, [isOpen, currentPath, rootFolder.path]);
 
   if (!isOpen) return null;
 
@@ -103,16 +109,17 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
       setError('Add at least one HTML file first.');
       return;
     }
-    const resolvedFolder = (useCustomFolder ? customFolder : targetFolder).replace(/^\/+|\/+$/g, '') || 'quizzes';
+    const resolvedFolder = (useCustomFolder ? customFolder : targetFolder).replace(/^\/+|\/+$/g, '') || rootFolder.path || 'quizzes';
 
     setIsSyncing(true);
     setError(null);
     setSuccessMsg(null);
 
     const cfg = getStoredGithubConfig();
+    let committedTreeSha: string | undefined;
     if (hasAdminToken()) {
       const filesToCommit = stagedFiles.map((f) => ({
-        path: `${resolvedFolder}/${f.name}`,
+        path: resolvedFolder ? `${resolvedFolder}/${f.name}` : f.name,
         content: f.content,
       }));
       const res = await batchCommitFilesToGitHub(
@@ -125,25 +132,27 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
         setError(res.error || 'Batch sync to GitHub failed.');
         return;
       }
+      committedTreeSha = res.treeSha;
     }
 
     const newItems: QuizItem[] = stagedFiles.map((f) => ({
       id: `${resolvedFolder}/${f.name}`,
       title: f.title,
       filename: f.name,
-      path: `${resolvedFolder}/${f.name}`,
+      path: resolvedFolder ? `${resolvedFolder}/${f.name}` : f.name,
       category: f.kind === 'lesson' ? 'Lesson' : 'Quiz',
       questionCount: 0,
       estimatedMinutes: 5,
       difficulty: 'Intermediate',
+      tags: ['uploaded', f.kind],
+      dateModified: new Date().toISOString().split('T')[0],
       description: f.kind === 'lesson' ? 'Uploaded HTML Lesson' : 'Uploaded HTML Quiz',
       htmlContent: f.content,
-      lastModified: new Date().toISOString(),
     }));
 
     onFilesUploaded?.(resolvedFolder, newItems);
     if (hasAdminToken()) {
-      onGitHubCommitted?.();
+      onGitHubCommitted?.(committedTreeSha);
     }
 
     playSuccessChime();

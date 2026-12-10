@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Edit3, Folder, FileCode, X, RefreshCw, Key, AlertCircle, ArrowRight } from 'lucide-react';
 import { FolderNode, QuizItem } from '../types';
 import { playNavSound, playSuccessChime } from '../utils/audio';
+import { RESERVED_APP_DIRS } from '../services/githubService';
 
 export type RenameTarget = {
   type: 'quiz' | 'folder';
@@ -79,6 +80,14 @@ export const RenameItemModal: React.FC<RenameItemModalProps> = ({
     if (!nameValue.trim()) {
       setErrorMessage('Name cannot be empty.');
       return;
+    }
+
+    if (isFolder && !parentDirectory) {
+      const cleanedTop = nameValue.trim().replace(/^\/+|\/+$/g, '');
+      if (RESERVED_APP_DIRS.has(cleanedTop.toLowerCase()) || cleanedTop.startsWith('.')) {
+        setErrorMessage(`"${cleanedTop}" is a reserved repository directory. Please choose another folder name.`);
+        return;
+      }
     }
 
     if (!isAdminActive) {

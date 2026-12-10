@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   X, 
   Folder, 
@@ -36,10 +36,18 @@ export const MoveItemModal: React.FC<MoveItemModalProps> = ({
   rootFolder,
   onConfirmMove,
 }) => {
-  const [selectedDestPath, setSelectedDestPath] = useState<string>('quizzes');
-  const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set(['quizzes']));
+  const [selectedDestPath, setSelectedDestPath] = useState<string>(rootFolder.path);
+  const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set([rootFolder.path]));
   const [isMoving, setIsMoving] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setSelectedDestPath(rootFolder.path);
+      setExpandedPaths(new Set([rootFolder.path]));
+      setErrorMessage(null);
+    }
+  }, [isOpen, rootFolder.path]);
 
   if (!isOpen || !target) return null;
 
@@ -63,7 +71,7 @@ export const MoveItemModal: React.FC<MoveItemModalProps> = ({
     // If moving a folder, cannot move into own subfolder
     if (target.type === 'folder' && destPath.startsWith(currentItemPath + '/')) return true;
     // If already in this folder
-    const currentParent = currentItemPath.split('/').slice(0, -1).join('/') || 'quizzes';
+    const currentParent = currentItemPath.split('/').slice(0, -1).join('/');
     if (destPath === currentParent) return true;
     return false;
   };

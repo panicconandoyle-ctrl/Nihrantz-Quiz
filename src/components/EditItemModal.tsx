@@ -74,7 +74,8 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
       filename,
       htmlContent,
       commitMessage.trim() || `Update ${filename}`,
-      getStoredGithubConfig()
+      getStoredGithubConfig(),
+      quiz.sha
     );
 
     setIsSaving(false);

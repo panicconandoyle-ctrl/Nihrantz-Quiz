@@ -46,7 +46,7 @@ export const UploadQuizModal: React.FC<UploadQuizModalProps> = ({
   initialFile,
 }) => {
   const [tab, setTab] = useState<'upload' | 'code'>('upload');
-  const [targetFolder, setTargetFolder] = useState<string>(currentPath || 'quizzes');
+  const [targetFolder, setTargetFolder] = useState<string>(currentPath || rootFolder.path || 'quizzes');
   const [newSubfolderName, setNewSubfolderName] = useState<string>('');
   const [isCreatingNewFolder, setIsCreatingNewFolder] = useState<boolean>(false);
 
@@ -91,7 +91,7 @@ export const UploadQuizModal: React.FC<UploadQuizModalProps> = ({
     if (currentPath && folderPaths.includes(currentPath)) {
       setTargetFolder(currentPath);
     } else {
-      setTargetFolder('quizzes');
+      setTargetFolder(rootFolder.path || 'quizzes');
     }
     setCommitToGitHub(hasAdminToken());
 

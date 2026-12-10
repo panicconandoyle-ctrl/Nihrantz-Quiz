@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, FolderPlus, RefreshCw, CheckCircle2, AlertTriangle, Key } from 'lucide-react';
 import { FolderNode } from '../types';
 import { playNavSound, playSuccessChime } from '../utils/audio';
@@ -22,10 +22,19 @@ export const NewFolderModal: React.FC<NewFolderModalProps> = ({
   onOpenAdminConfig,
 }) => {
   const [folderName, setFolderName] = useState('');
-  const [parentPath, setParentPath] = useState(currentPath || 'quizzes');
+  const [parentPath, setParentPath] = useState(currentPath ?? rootFolder.path);
   const [isCreating, setIsCreating] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setParentPath(currentPath ?? rootFolder.path);
+      setFolderName('');
+      setError(null);
+      setSuccessMsg(null);
+    }
+  }, [isOpen, currentPath, rootFolder.path]);
 
   const ghConfig = getStoredGithubConfig();
   const isAdmin = hasAdminToken();
@@ -68,7 +77,8 @@ export const NewFolderModal: React.FC<NewFolderModalProps> = ({
       return;
     }
 
-    const fullNewPath = `${parentPath}/${cleanName}`;
+    const cleanParent = parentPath.replace(/^\/+|\/+$/g, '');
+    const fullNewPath = cleanParent ? `${cleanParent}/${cleanName}` : cleanName;
     setSuccessMsg(`Folder "${cleanName}" (.gitkeep) committed to ${ghConfig.owner}/${ghConfig.repo}!`);
     playSuccessChime();
 
@@ -77,7 +87,7 @@ export const NewFolderModal: React.FC<NewFolderModalProps> = ({
 
     setTimeout(() => {
       onClose();
-    }, 1200);
+    }, 800);
   };
 
   return (
@@ -153,8 +163,8 @@ export const NewFolderModal: React.FC<NewFolderModalProps> = ({
               className="w-full px-3 py-2 bg-white dark:bg-[#181818] border border-neutral-200 dark:border-neutral-700 rounded-lg text-xs font-mono outline-none disabled:opacity-50"
             >
               {folderPaths.map((p) => (
-                <option key={p} value={p}>
-                  📂 {p}
+                <option key={p || '__root__'} value={p}>
+                  📂 {p || `${rootFolder.name || 'Library'} (Root)`}
                 </option>
               ))}
             </select>
@@ -175,7 +185,7 @@ export const NewFolderModal: React.FC<NewFolderModalProps> = ({
               className="w-full px-3 py-2 bg-white dark:bg-[#181818] border border-neutral-200 dark:border-neutral-700 rounded-lg text-xs font-mono outline-none focus:border-blue-500 disabled:opacity-50"
             />
             <p className="text-[10.5px] text-neutral-400 mt-1 font-mono">
-              Creates: {parentPath}/{folderName.trim() || '...'}/.gitkeep
+              Creates: {parentPath ? `${parentPath}/` : ''}{folderName.trim() || '...'}/.gitkeep
             </p>
           </div>
 

@@ -19,6 +19,8 @@ import { GitHubConfig } from '../services/githubService';
 
 interface WebNavbarProps {
   currentPath: string;
+  rootPath?: string;
+  rootName?: string;
   canGoBack: boolean;
   onGoBack: () => void;
   onNavigatePath: (path: string) => void;
@@ -43,6 +45,8 @@ interface WebNavbarProps {
 
 export const WebNavbar: React.FC<WebNavbarProps> = ({
   currentPath,
+  rootPath = 'quizzes',
+  rootName = 'Library',
   canGoBack,
   onGoBack,
   onNavigatePath,
@@ -81,7 +85,7 @@ export const WebNavbar: React.FC<WebNavbarProps> = ({
             </button>
           )}
           <button
-            onClick={() => onNavigatePath('quizzes')}
+            onClick={() => onNavigatePath(rootPath)}
             className="flex items-center gap-2.5 text-left group"
           >
             <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-600 to-teal-700 flex items-center justify-center text-white shadow-sm">
@@ -192,6 +196,21 @@ export const WebNavbar: React.FC<WebNavbarProps> = ({
             </button>
           )}
           <div className="flex items-center gap-1.5">
+            {rootPath === '' && (
+              <>
+                <button
+                  onClick={() => onNavigatePath('')}
+                  className={`px-2 py-0.5 rounded-md transition-colors ${
+                    pathParts.length === 0
+                      ? 'font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40'
+                      : 'hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
+                  }`}
+                >
+                  {rootName || 'Library'}
+                </button>
+                {pathParts.length > 0 && <span className="text-zinc-300 dark:text-zinc-700">/</span>}
+              </>
+            )}
             {pathParts.map((part, idx) => {
               const fullPath = pathParts.slice(0, idx + 1).join('/');
               const isLast = idx === pathParts.length - 1;

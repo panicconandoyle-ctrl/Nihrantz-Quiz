@@ -1,7 +1,7 @@
 /**
  * GitHub REST API Service
  * Handles direct repository querying, Git Tree recursive auto-discovery,
- * and direct file commits using GitHub Personal Access Tokens (PAT).
+ * fast single-commit Git Data API operations, and direct file commits using PATs.
  */
 
 import { FolderNode, QuizItem, DeleteItemTarget, CreatorSupportConfig } from '../types';
@@ -27,6 +27,115 @@ export const DEFAULT_GH_CONFIG: GitHubConfig = {
   branch: 'main',
   token: '',
 };
+
+// Reserved application directories that must never be overwritten or treated as quiz folders
+export const RESERVED_APP_DIRS = new Set([
+  'src',
+  'public',
+  'dist',
+  '.github',
+  'node_modules',
+  'assets',
+]);
+
+const IGNORED_PREFIXES = ['src/', 'public/', 'dist/', '.github/', 'node_modules/', 'assets/'];
+
+interface GitTreeEntry {
+  path: string;
+  mode: string;
+  type: 'tree' | 'blob';
+  sha: string;
+  size?: number;
+  url: string;
+}
+
+interface GitTreeChangeEntry {
+  path: string;
+  mode: '100644' | '100755';
+  type: 'blob';
+  sha?: string | null;
+  content?: string;
+}
+
+interface CachedRepoState {
+  repoKey: string;
+  commitSha: string;
+  treeSha: string;
+  entries: GitTreeEntry[];
+  rootFolder: FolderNode;
+  timestamp: number;
+}
+
+// In-memory cache to skip redundant tree downloads when head SHA is unchanged
+let memoryTreeCache: CachedRepoState | null = null;
+
+function getRepoKey(cfg: GitHubConfig): string {
+  return `${cfg.owner}/${cfg.repo}@${cfg.branch || 'main'}`;
+}
+
+function getTreeStorageKey(cfg: GitHubConfig): string {
+  return `winquiz_tree_cache_v2_${cfg.owner}_${cfg.repo}_${cfg.branch || 'main'}`;
+}
+
+/**
+ * Encode each segment of a GitHub repo path safely for REST API URLs
+ */
+function encodeGitHubPath(path: string): string {
+  return path
+    .replace(/^\/+|\/+$/g, '')
+    .split('/')
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+}
+
+/**
+ * Retrieve cached GitHub folder tree from localStorage for instant initial paint
+ */
+export function getCachedGitHubTree(config?: GitHubConfig): FolderNode | null {
+  const cfg = config || getStoredGithubConfig();
+  if (memoryTreeCache && memoryTreeCache.repoKey === getRepoKey(cfg)) {
+    return memoryTreeCache.rootFolder;
+  }
+  try {
+    const raw = localStorage.getItem(getTreeStorageKey(cfg));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.rootFolder) {
+      return parsed.rootFolder as FolderNode;
+    }
+  } catch (e) {}
+  return null;
+}
+
+/**
+ * Clear in-memory and localStorage tree cache (e.g. when switching repos)
+ */
+export function clearGitHubTreeCache(config?: GitHubConfig): void {
+  memoryTreeCache = null;
+  if (config) {
+    try {
+      localStorage.removeItem(getTreeStorageKey(config));
+    } catch (e) {}
+  }
+}
+
+function saveTreeSnapshot(cfg: GitHubConfig, state: CachedRepoState): void {
+  memoryTreeCache = state;
+  try {
+    localStorage.setItem(
+      getTreeStorageKey(cfg),
+      JSON.stringify({
+        commitSha: state.commitSha,
+        treeSha: state.treeSha,
+        rootFolder: state.rootFolder,
+        timestamp: state.timestamp,
+      })
+    );
+  } catch (e) {
+    // Ignore storage quota errors
+  }
+}
 
 export function getStoredGithubConfig(): GitHubConfig {
   try {
@@ -71,6 +180,7 @@ export function saveGithubConfig(config: GitHubConfig): void {
     } else {
       localStorage.removeItem(STORAGE_KEYS.TOKEN);
     }
+    memoryTreeCache = null;
   } catch (e) {}
 }
 
@@ -80,6 +190,7 @@ export function clearGithubConfig(): void {
     localStorage.removeItem(STORAGE_KEYS.REPO);
     localStorage.removeItem(STORAGE_KEYS.BRANCH);
     localStorage.removeItem(STORAGE_KEYS.TOKEN);
+    memoryTreeCache = null;
   } catch (e) {}
 }
 
@@ -106,16 +217,151 @@ export function base64ToUtf8(str: string): string {
   return decodeURIComponent(escape(atob(str)));
 }
 
+function buildApiHeaders(token?: string, jsonBody = false): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github.v3+json',
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  if (jsonBody) {
+    headers['Content-Type'] = 'application/json';
+  }
+  return headers;
+}
+
 /**
- * Commit a file directly to GitHub repository using REST API PUT
- * PUT https://api.github.com/repos/{owner}/{repo}/contents/{path}
+ * Fetch both latest commit SHA and base tree SHA in ONE single cache-busted request.
+ */
+async function getBranchHead(
+  cfg: GitHubConfig
+): Promise<{ ok: true; commitSha: string; treeSha: string } | { ok: false; error: string }> {
+  const branch = encodeURIComponent(cfg.branch || 'main');
+  const url = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/commits/${branch}?t=${Date.now()}`;
+  const res = await fetch(url, { headers: buildApiHeaders(cfg.token) });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    return { ok: false, error: err.message || `Failed to fetch branch head (${res.status})` };
+  }
+  const data = await res.json();
+  const commitSha = data?.sha;
+  const treeSha = data?.commit?.tree?.sha;
+  if (!commitSha || !treeSha) {
+    return { ok: false, error: 'GitHub branch head response missing commit or tree SHA.' };
+  }
+  return { ok: true, commitSha, treeSha };
+}
+
+/**
+ * Fetch the recursive Git tree for a specific immutable treeSha (uses in-memory cache if matching).
+ */
+async function getRecursiveTreeEntries(
+  cfg: GitHubConfig,
+  treeSha: string
+): Promise<{ ok: true; entries: GitTreeEntry[]; treeSha: string } | { ok: false; error: string }> {
+  const repoKey = getRepoKey(cfg);
+  if (memoryTreeCache && memoryTreeCache.repoKey === repoKey && memoryTreeCache.treeSha === treeSha) {
+    return { ok: true, entries: memoryTreeCache.entries, treeSha };
+  }
+
+  const url = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/trees/${treeSha}?recursive=1`;
+  const res = await fetch(url, { headers: buildApiHeaders(cfg.token) });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    return { ok: false, error: err.message || `Failed to fetch Git tree (${res.status})` };
+  }
+  const data = await res.json();
+  if (!Array.isArray(data.tree)) {
+    return { ok: false, error: 'Unexpected Git tree payload from GitHub.' };
+  }
+  return { ok: true, entries: data.tree as GitTreeEntry[], treeSha: data.sha || treeSha };
+}
+
+/**
+ * Atomic single-commit helper using GitHub Git Data API.
+ * Applies any number of file creates, updates, moves, renames, or deletions in ONE commit (3 write requests).
+ */
+async function commitGitTreeChanges(
+  cfg: GitHubConfig,
+  baseCommitSha: string,
+  baseTreeSha: string,
+  treeEntries: GitTreeChangeEntry[],
+  commitMessage: string
+): Promise<{ success: boolean; commitSha?: string; treeSha?: string; commitUrl?: string; error?: string }> {
+  const branch = cfg.branch || 'main';
+  const headers = buildApiHeaders(cfg.token, true);
+
+  // 1. Create new tree
+  const newTreeRes = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/trees`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      base_tree: baseTreeSha,
+      tree: treeEntries,
+    }),
+  });
+  if (!newTreeRes.ok) {
+    const err = await newTreeRes.json().catch(() => ({}));
+    return { success: false, error: err.message || `Failed to create Git tree (${newTreeRes.status})` };
+  }
+  const newTreeData = await newTreeRes.json();
+  const newTreeSha: string = newTreeData.sha;
+
+  // 2. Create single commit
+  const newCommitRes = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/commits`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      message: commitMessage,
+      tree: newTreeSha,
+      parents: [baseCommitSha],
+    }),
+  });
+  if (!newCommitRes.ok) {
+    const err = await newCommitRes.json().catch(() => ({}));
+    return { success: false, error: err.message || `Failed to create Git commit (${newCommitRes.status})` };
+  }
+  const newCommitData = await newCommitRes.json();
+  const newCommitSha: string = newCommitData.sha;
+
+  // 3. Fast-forward branch ref
+  const patchRes = await fetch(
+    `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/refs/heads/${encodeURIComponent(branch)}`,
+    {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ sha: newCommitSha, force: false }),
+    }
+  );
+  if (!patchRes.ok) {
+    const err = await patchRes.json().catch(() => ({}));
+    return { success: false, error: err.message || `Failed to update branch ref (${patchRes.status})` };
+  }
+
+  // Invalidate stale memory cache (the caller will refresh directly with newTreeSha)
+  if (memoryTreeCache && memoryTreeCache.repoKey === getRepoKey(cfg)) {
+    memoryTreeCache = null;
+  }
+
+  return {
+    success: true,
+    commitSha: newCommitSha,
+    treeSha: newTreeSha,
+    commitUrl: `https://github.com/${cfg.owner}/${cfg.repo}/commit/${newCommitSha}`,
+  };
+}
+
+/**
+ * Commit a file directly to GitHub repository using REST API PUT.
+ * Pass knownSha when updating an existing file to skip the extra GET round-trip.
  */
 export async function commitFileToGitHub(
   folderPath: string,
   filename: string,
   content: string,
   commitMessage: string,
-  config?: GitHubConfig
+  config?: GitHubConfig,
+  knownSha?: string
 ): Promise<{ success: boolean; commitUrl?: string; error?: string; sha?: string }> {
   const cfg = config || getStoredGithubConfig();
 
@@ -123,53 +369,69 @@ export async function commitFileToGitHub(
     return { success: false, error: 'GitHub Personal Access Token is required to commit files to GitHub.' };
   }
 
-  // Sanitize path
   const cleanFolder = folderPath.replace(/^\/+|\/+$/g, '');
   const cleanFilename = filename.replace(/^\/+|\/+$/g, '');
   const fullPath = cleanFolder ? `${cleanFolder}/${cleanFilename}` : cleanFilename;
+  const encodedPath = encodeGitHubPath(fullPath);
 
-  const url = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/contents/${fullPath}`;
+  const url = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/contents/${encodedPath}`;
   const base64Content = utf8ToBase64(content);
 
-  // Check if file already exists to get its SHA (required by GitHub for updates)
-  let existingSha: string | undefined = undefined;
-  try {
-    const checkRes = await fetch(`${url}?ref=${cfg.branch || 'main'}`, {
-      headers: {
-        Authorization: `Bearer ${cfg.token}`,
-        Accept: 'application/vnd.github.v3+json',
-      },
-    });
-    if (checkRes.ok) {
-      const existingData = await checkRes.json();
-      existingSha = existingData.sha;
-    }
-  } catch (e) {
-    // File might not exist yet, which is expected for new uploads
-  }
-
-  const payload: Record<string, unknown> = {
-    message: commitMessage || `Add ${cleanFilename} quiz via Nihrantz Quiz Explorer`,
-    content: base64Content,
-    branch: cfg.branch || 'main',
+  const fetchExistingSha = async (): Promise<string | undefined> => {
+    try {
+      const checkRes = await fetch(
+        `${url}?ref=${encodeURIComponent(cfg.branch || 'main')}&t=${Date.now()}`,
+        { headers: buildApiHeaders(cfg.token) }
+      );
+      if (checkRes.ok) {
+        const existingData = await checkRes.json();
+        return existingData.sha;
+      }
+    } catch (e) {}
+    return undefined;
   };
 
-  if (existingSha) {
-    payload.sha = existingSha;
+  let existingSha: string | undefined = knownSha;
+  if (!existingSha) {
+    // Check in-memory tree cache first to avoid an extra HTTP GET round-trip!
+    if (memoryTreeCache && memoryTreeCache.repoKey === getRepoKey(cfg)) {
+      const cachedBlob = memoryTreeCache.entries.find((e) => e.type === 'blob' && e.path === fullPath);
+      if (cachedBlob) {
+        existingSha = cachedBlob.sha;
+      }
+    } else {
+      existingSha = await fetchExistingSha();
+    }
   }
 
-  try {
-    const res = await fetch(url, {
+  const putFile = async (sha?: string) => {
+    const payload: Record<string, unknown> = {
+      message: commitMessage || `Add ${cleanFilename} quiz via Nihrantz Quiz Explorer`,
+      content: base64Content,
+      branch: cfg.branch || 'main',
+    };
+    if (sha) {
+      payload.sha = sha;
+    }
+    return fetch(url, {
       method: 'PUT',
-      headers: {
-        Authorization: `Bearer ${cfg.token}`,
-        Accept: 'application/vnd.github.v3+json',
-        'Content-Type': 'application/json',
-      },
+      headers: buildApiHeaders(cfg.token, true),
       body: JSON.stringify(payload),
     });
+  };
 
-    const data = await res.json();
+  try {
+    let res = await putFile(existingSha);
+
+    // If SHA was missing or stale (409/422), fetch fresh SHA once and retry
+    if (res.status === 409 || res.status === 422) {
+      const freshSha = await fetchExistingSha();
+      if (freshSha && freshSha !== existingSha) {
+        res = await putFile(freshSha);
+      }
+    }
+
+    const data = await res.json().catch(() => ({}));
 
     if (!res.ok) {
       return {
@@ -177,6 +439,8 @@ export async function commitFileToGitHub(
         error: data.message || `GitHub API returned status ${res.status}`,
       };
     }
+
+    memoryTreeCache = null;
 
     return {
       success: true,
@@ -191,7 +455,6 @@ export async function commitFileToGitHub(
 
 /**
  * Commit a binary file (such as a QR code image) directly to GitHub repository using REST API PUT.
- * The raw base64 data (without 'data:image/...;base64,' prefix) is sent as the content.
  */
 export async function commitBinaryFileToGitHub(
   folderPath: string,
@@ -206,32 +469,26 @@ export async function commitBinaryFileToGitHub(
     return { success: false, error: 'GitHub Personal Access Token is required to commit files to GitHub.' };
   }
 
-  // Clean data url prefix if present
   const pureBase64 = base64Data.replace(/^data:[^;]+;base64,/, '');
 
-  // Sanitize path
   const cleanFolder = folderPath.replace(/^\/+|\/+$/g, '');
   const cleanFilename = filename.replace(/^\/+|\/+$/g, '');
   const fullPath = cleanFolder ? `${cleanFolder}/${cleanFilename}` : cleanFilename;
+  const encodedPath = encodeGitHubPath(fullPath);
 
-  const url = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/contents/${fullPath}`;
+  const url = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/contents/${encodedPath}`;
 
-  // Check if file already exists to get its SHA (required by GitHub for updates)
   let existingSha: string | undefined = undefined;
   try {
-    const checkRes = await fetch(`${url}?ref=${cfg.branch || 'main'}`, {
-      headers: {
-        Authorization: `Bearer ${cfg.token}`,
-        Accept: 'application/vnd.github.v3+json',
-      },
-    });
+    const checkRes = await fetch(
+      `${url}?ref=${encodeURIComponent(cfg.branch || 'main')}&t=${Date.now()}`,
+      { headers: buildApiHeaders(cfg.token) }
+    );
     if (checkRes.ok) {
       const existingData = await checkRes.json();
       existingSha = existingData.sha;
     }
-  } catch (e) {
-    // File might not exist yet, which is expected for new uploads
-  }
+  } catch (e) {}
 
   const payload: Record<string, unknown> = {
     message: commitMessage || `Update ${cleanFilename} via Nihrantz Quiz Explorer`,
@@ -246,15 +503,11 @@ export async function commitBinaryFileToGitHub(
   try {
     const res = await fetch(url, {
       method: 'PUT',
-      headers: {
-        Authorization: `Bearer ${cfg.token}`,
-        Accept: 'application/vnd.github.v3+json',
-        'Content-Type': 'application/json',
-      },
+      headers: buildApiHeaders(cfg.token, true),
       body: JSON.stringify(payload),
     });
 
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
 
     if (!res.ok) {
       return {
@@ -263,7 +516,7 @@ export async function commitBinaryFileToGitHub(
       };
     }
 
-    const rawUrl = `https://raw.githubusercontent.com/${cfg.owner}/${cfg.repo}/${cfg.branch || 'main'}/${fullPath}`;
+    const rawUrl = `https://raw.githubusercontent.com/${cfg.owner}/${cfg.repo}/${cfg.branch || 'main'}/${encodedPath}`;
 
     return {
       success: true,
@@ -286,14 +539,13 @@ export async function commitSupportConfigToGitHub(
   config?: GitHubConfig
 ): Promise<{ success: boolean; commitUrl?: string; error?: string }> {
   const content = JSON.stringify(configData, null, 2);
-  const res = await commitFileToGitHub(
+  return commitFileToGitHub(
     '',
     'creator_support.json',
     content,
     commitMessage || 'Update creator support config via Nihrantz Quiz Explorer',
     config
   );
-  return res;
 }
 
 /**
@@ -315,7 +567,6 @@ export async function fetchSupportConfigFromGitHub(config?: GitHubConfig): Promi
 
 /**
  * Create a folder permanently on GitHub by committing a .gitkeep file
- * PUT https://api.github.com/repos/{owner}/{repo}/contents/{parentPath}/{folderName}/.gitkeep
  */
 export async function createFolderOnGitHub(
   parentPath: string,
@@ -329,10 +580,13 @@ export async function createFolderOnGitHub(
 
   const cleanParent = parentPath.replace(/^\/+|\/+$/g, '');
   const cleanName = folderName.replace(/^\/+|\/+$/g, '');
+  if (!cleanParent && RESERVED_APP_DIRS.has(cleanName.toLowerCase())) {
+    return { success: false, error: `"${cleanName}" is a reserved application directory name.` };
+  }
   const folderPath = cleanParent ? `${cleanParent}/${cleanName}` : cleanName;
 
   const content = `# Directory created by Nihrantz Quiz Explorer\n`;
-  return await commitFileToGitHub(
+  return commitFileToGitHub(
     folderPath,
     '.gitkeep',
     content,
@@ -342,8 +596,7 @@ export async function createFolderOnGitHub(
 }
 
 /**
- * Delete a file directly from GitHub repository using REST API DELETE
- * DELETE https://api.github.com/repos/{owner}/{repo}/contents/{path}
+ * Delete a single file directly from GitHub repository using REST API DELETE
  */
 export async function deleteFileFromGitHub(
   filePath: string,
@@ -358,18 +611,21 @@ export async function deleteFileFromGitHub(
   }
 
   const cleanPath = filePath.replace(/^\/+|\/+$/g, '');
-  const url = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/contents/${cleanPath}`;
+  const encodedPath = encodeGitHubPath(cleanPath);
+  const url = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/contents/${encodedPath}`;
 
-  // Step 1: Retrieve file SHA if not provided
   let targetSha: string | undefined = sha;
+  if (!targetSha && memoryTreeCache && memoryTreeCache.repoKey === getRepoKey(cfg)) {
+    const cachedBlob = memoryTreeCache.entries.find((e) => e.type === 'blob' && e.path === cleanPath);
+    if (cachedBlob) targetSha = cachedBlob.sha;
+  }
+
   if (!targetSha) {
     try {
-      const checkRes = await fetch(`${url}?ref=${cfg.branch || 'main'}`, {
-        headers: {
-          Authorization: `Bearer ${cfg.token}`,
-          Accept: 'application/vnd.github.v3+json',
-        },
-      });
+      const checkRes = await fetch(
+        `${url}?ref=${encodeURIComponent(cfg.branch || 'main')}&t=${Date.now()}`,
+        { headers: buildApiHeaders(cfg.token) }
+      );
       if (checkRes.ok) {
         const existingData = await checkRes.json();
         targetSha = existingData.sha;
@@ -386,15 +642,10 @@ export async function deleteFileFromGitHub(
     return { success: false, error: 'Unable to retrieve file SHA from GitHub.' };
   }
 
-  // Step 2: Send DELETE request with sha
   try {
     const delRes = await fetch(url, {
       method: 'DELETE',
-      headers: {
-        Authorization: `Bearer ${cfg.token}`,
-        Accept: 'application/vnd.github.v3+json',
-        'Content-Type': 'application/json',
-      },
+      headers: buildApiHeaders(cfg.token, true),
       body: JSON.stringify({
         message: commitMessage || `Delete ${cleanPath} via Nihrantz Quiz Explorer`,
         sha: targetSha,
@@ -407,6 +658,7 @@ export async function deleteFileFromGitHub(
       return { success: false, error: delData.message || `GitHub returned HTTP ${delRes.status}` };
     }
 
+    memoryTreeCache = null;
     return { success: true };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Network error during GitHub file deletion';
@@ -415,12 +667,12 @@ export async function deleteFileFromGitHub(
 }
 
 /**
- * Delete an entire folder and all contained files permanently from GitHub
+ * Delete an entire folder and all contained files permanently from GitHub in ONE atomic commit.
  */
 export async function deleteFolderFromGitHub(
   folderPath: string,
   config?: GitHubConfig
-): Promise<{ success: boolean; error?: string; deletedCount?: number }> {
+): Promise<{ success: boolean; error?: string; deletedCount?: number; treeSha?: string }> {
   const cfg = config || getStoredGithubConfig();
 
   if (!cfg.token) {
@@ -428,76 +680,45 @@ export async function deleteFolderFromGitHub(
   }
 
   const cleanPath = folderPath.replace(/^\/+|\/+$/g, '');
+  if (!cleanPath) {
+    return { success: false, error: 'Cannot delete the repository root.' };
+  }
 
   try {
-    // 1. Get git tree to locate all files under this folder
-    const treeRes = await fetch(
-      `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/trees/${cfg.branch || 'main'}?recursive=1`,
-      {
-        headers: {
-          Authorization: `Bearer ${cfg.token}`,
-          Accept: 'application/vnd.github.v3+json',
-        },
-      }
+    const head = await getBranchHead(cfg);
+    if (!head.ok) return { success: false, error: head.error };
+
+    const tree = await getRecursiveTreeEntries(cfg, head.treeSha);
+    if (!tree.ok) return { success: false, error: tree.error };
+
+    const filesToDelete = tree.entries.filter(
+      (entry) => entry.type === 'blob' && (entry.path === cleanPath || entry.path.startsWith(`${cleanPath}/`))
     );
 
-    let filesToDelete: { path: string; sha: string }[] = [];
-
-    if (treeRes.ok) {
-      const data = await treeRes.json();
-      if (data.tree && Array.isArray(data.tree)) {
-        filesToDelete = data.tree.filter((entry: GitTreeEntry) =>
-          entry.type === 'blob' && (entry.path === cleanPath || entry.path.startsWith(`${cleanPath}/`))
-        );
-      }
-    } else {
-      // Fallback: Check contents API
-      const contentsRes = await fetch(
-        `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/contents/${cleanPath}?ref=${cfg.branch || 'main'}`,
-        {
-          headers: {
-            Authorization: `Bearer ${cfg.token}`,
-            Accept: 'application/vnd.github.v3+json',
-          },
-        }
-      );
-      if (contentsRes.ok) {
-        const contents = await contentsRes.json();
-        if (Array.isArray(contents)) {
-          filesToDelete = contents.map((item) => ({ path: item.path, sha: item.sha }));
-        }
-      }
-    }
-
     if (filesToDelete.length === 0) {
-      return { success: true, deletedCount: 0 };
+      return { success: true, deletedCount: 0, treeSha: head.treeSha };
     }
 
-    // 2. Delete each file in the folder
-    for (const file of filesToDelete) {
-      const delRes = await fetch(
-        `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/contents/${file.path}`,
-        {
-          method: 'DELETE',
-          headers: {
-            Authorization: `Bearer ${cfg.token}`,
-            Accept: 'application/vnd.github.v3+json',
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            message: `Delete ${file.path} via Nihrantz Quiz Explorer`,
-            sha: file.sha,
-            branch: cfg.branch || 'main',
-          }),
-        }
-      );
-      if (!delRes.ok) {
-        const errData = await delRes.json().catch(() => ({}));
-        return { success: false, error: errData.message || `Failed to delete ${file.path}` };
-      }
+    const treeChanges: GitTreeChangeEntry[] = filesToDelete.map((file) => ({
+      path: file.path,
+      mode: file.mode === '100755' ? '100755' : '100644',
+      type: 'blob',
+      sha: null,
+    }));
+
+    const commitRes = await commitGitTreeChanges(
+      cfg,
+      head.commitSha,
+      head.treeSha,
+      treeChanges,
+      `Delete folder ${cleanPath} (${filesToDelete.length} file${filesToDelete.length === 1 ? '' : 's'}) via Nihrantz Quiz Explorer`
+    );
+
+    if (!commitRes.success) {
+      return { success: false, error: commitRes.error };
     }
 
-    return { success: true, deletedCount: filesToDelete.length };
+    return { success: true, deletedCount: filesToDelete.length, treeSha: commitRes.treeSha };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Error deleting folder from GitHub';
     return { success: false, error: msg };
@@ -505,7 +726,7 @@ export async function deleteFolderFromGitHub(
 }
 
 /**
- * Batch delete multiple files and/or folders permanently from GitHub
+ * Fast batch delete: deletes all selected files and folders permanently from GitHub in ONE single atomic commit!
  */
 export async function batchDeleteFromGitHub(
   items: DeleteItemTarget[],
@@ -521,6 +742,7 @@ export async function batchDeleteFromGitHub(
   success: boolean;
   deletedCount: number;
   errors: { item: DeleteItemTarget; error: string }[];
+  treeSha?: string;
 }> {
   const cfg = config || getStoredGithubConfig();
   if (!cfg.token) {
@@ -530,46 +752,111 @@ export async function batchDeleteFromGitHub(
       errors: items.map((item) => ({ item, error: 'GitHub Personal Access Token is required.' })),
     };
   }
-
-  let deletedCount = 0;
-  const errors: { item: DeleteItemTarget; error: string }[] = [];
-
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    onProgress?.(i + 1, items.length, item, 'deleting');
-
-    try {
-      if (item.type === 'quiz') {
-        const res = await deleteFileFromGitHub(item.path, item.sha, undefined, cfg);
-        if (res.success) {
-          deletedCount++;
-          onProgress?.(i + 1, items.length, item, 'success');
-        } else {
-          errors.push({ item, error: res.error || 'Failed to delete file' });
-          onProgress?.(i + 1, items.length, item, 'error', res.error);
-        }
-      } else {
-        const res = await deleteFolderFromGitHub(item.path, cfg);
-        if (res.success) {
-          deletedCount++;
-          onProgress?.(i + 1, items.length, item, 'success');
-        } else {
-          errors.push({ item, error: res.error || 'Failed to delete folder' });
-          onProgress?.(i + 1, items.length, item, 'error', res.error);
-        }
-      }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Unknown deletion error';
-      errors.push({ item, error: msg });
-      onProgress?.(i + 1, items.length, item, 'error', msg);
-    }
+  if (items.length === 0) {
+    return { success: true, deletedCount: 0, errors: [] };
   }
 
-  return {
-    success: errors.length === 0,
-    deletedCount,
-    errors,
-  };
+  // Fast single-file shortcut when deleting just 1 quiz with a known SHA
+  if (items.length === 1 && items[0].type === 'quiz') {
+    const item = items[0];
+    onProgress?.(1, 1, item, 'deleting');
+    const res = await deleteFileFromGitHub(item.path, item.sha, undefined, cfg);
+    if (res.success) {
+      onProgress?.(1, 1, item, 'success');
+      return { success: true, deletedCount: 1, errors: [] };
+    }
+    onProgress?.(1, 1, item, 'error', res.error);
+    return { success: false, deletedCount: 0, errors: [{ item, error: res.error || 'Failed to delete file' }] };
+  }
+
+  try {
+    items.forEach((item, idx) => onProgress?.(idx + 1, items.length, item, 'deleting'));
+
+    const head = await getBranchHead(cfg);
+    if (!head.ok) {
+      items.forEach((item, idx) => onProgress?.(idx + 1, items.length, item, 'error', head.error));
+      return {
+        success: false,
+        deletedCount: 0,
+        errors: items.map((item) => ({ item, error: head.error })),
+      };
+    }
+
+    const tree = await getRecursiveTreeEntries(cfg, head.treeSha);
+    if (!tree.ok) {
+      items.forEach((item, idx) => onProgress?.(idx + 1, items.length, item, 'error', tree.error));
+      return {
+        success: false,
+        deletedCount: 0,
+        errors: items.map((item) => ({ item, error: tree.error })),
+      };
+    }
+
+    const pathsToDelete = new Map<string, '100644' | '100755'>();
+    for (const item of items) {
+      const cleanPath = item.path.replace(/^\/+|\/+$/g, '');
+      if (!cleanPath) continue;
+
+      if (item.type === 'quiz') {
+        const blob = tree.entries.find((e) => e.type === 'blob' && e.path === cleanPath);
+        if (blob) {
+          pathsToDelete.set(blob.path, blob.mode === '100755' ? '100755' : '100644');
+        }
+      } else {
+        for (const entry of tree.entries) {
+          if (entry.type === 'blob' && (entry.path === cleanPath || entry.path.startsWith(`${cleanPath}/`))) {
+            pathsToDelete.set(entry.path, entry.mode === '100755' ? '100755' : '100644');
+          }
+        }
+      }
+    }
+
+    if (pathsToDelete.size === 0) {
+      items.forEach((item, idx) => onProgress?.(idx + 1, items.length, item, 'success'));
+      return { success: true, deletedCount: items.length, errors: [], treeSha: head.treeSha };
+    }
+
+    const treeChanges: GitTreeChangeEntry[] = Array.from(pathsToDelete.entries()).map(([path, mode]) => ({
+      path,
+      mode,
+      type: 'blob',
+      sha: null,
+    }));
+
+    const commitRes = await commitGitTreeChanges(
+      cfg,
+      head.commitSha,
+      head.treeSha,
+      treeChanges,
+      `Delete ${items.length} item${items.length === 1 ? '' : 's'} (${treeChanges.length} file${treeChanges.length === 1 ? '' : 's'}) via Nihrantz Quiz Explorer`
+    );
+
+    if (!commitRes.success) {
+      const errMsg = commitRes.error || 'Batch delete commit failed';
+      items.forEach((item, idx) => onProgress?.(idx + 1, items.length, item, 'error', errMsg));
+      return {
+        success: false,
+        deletedCount: 0,
+        errors: items.map((item) => ({ item, error: errMsg })),
+      };
+    }
+
+    items.forEach((item, idx) => onProgress?.(idx + 1, items.length, item, 'success'));
+    return {
+      success: true,
+      deletedCount: items.length,
+      errors: [],
+      treeSha: commitRes.treeSha,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Unknown batch deletion error';
+    items.forEach((item, idx) => onProgress?.(idx + 1, items.length, item, 'error', msg));
+    return {
+      success: false,
+      deletedCount: 0,
+      errors: items.map((item) => ({ item, error: msg })),
+    };
+  }
 }
 
 /**
@@ -578,14 +865,13 @@ export async function batchDeleteFromGitHub(
 export async function fetchQuizRawHtml(quiz: QuizItem, config?: GitHubConfig): Promise<string> {
   const cfg = config || getStoredGithubConfig();
 
-  // Try raw URL first if provided
   const candidateUrls: string[] = [];
   if (quiz.rawUrl) {
     candidateUrls.push(quiz.rawUrl);
   }
-  const cleanPath = quiz.path.replace(/^\/+/, '');
-  candidateUrls.push(`https://raw.githubusercontent.com/${cfg.owner}/${cfg.repo}/${cfg.branch || 'main'}/${cleanPath}`);
-  candidateUrls.push(`/${cleanPath}`);
+  const encodedPath = encodeGitHubPath(quiz.path);
+  candidateUrls.push(`https://raw.githubusercontent.com/${cfg.owner}/${cfg.repo}/${cfg.branch || 'main'}/${encodedPath}`);
+  candidateUrls.push(`/${encodedPath}`);
 
   for (const url of candidateUrls) {
     try {
@@ -599,7 +885,6 @@ export async function fetchQuizRawHtml(quiz: QuizItem, config?: GitHubConfig): P
     } catch (e) {}
   }
 
-  // Fallback to htmlContent if embedded
   if (quiz.htmlContent) {
     return quiz.htmlContent;
   }
@@ -608,71 +893,84 @@ export async function fetchQuizRawHtml(quiz: QuizItem, config?: GitHubConfig): P
 }
 
 /**
- * Move a quiz file on GitHub (commits to destination path, deletes from source path)
+ * Fast atomic move of a quiz file on GitHub in ONE commit (reuses blob SHA — no HTML download needed!)
  */
 export async function moveQuizOnGitHub(
   quiz: QuizItem,
   targetFolderPath: string,
   config?: GitHubConfig
-): Promise<{ success: boolean; newPath?: string; error?: string }> {
+): Promise<{ success: boolean; newPath?: string; treeSha?: string; error?: string }> {
   const cfg = config || getStoredGithubConfig();
   if (!cfg.token) {
     return { success: false, error: 'GitHub Personal Access Token is required to move files on GitHub.' };
   }
 
-  // 1. Fetch content of quiz
-  let content = quiz.htmlContent;
-  if (!content) {
-    try {
-      content = await fetchQuizRawHtml(quiz, cfg);
-    } catch (e) {
-      return { success: false, error: `Could not retrieve quiz content for ${quiz.filename}` };
-    }
-  }
-
+  const cleanSource = quiz.path.replace(/^\/+|\/+$/g, '');
   const cleanDest = targetFolderPath.replace(/^\/+|\/+$/g, '');
   const newPath = cleanDest ? `${cleanDest}/${quiz.filename}` : quiz.filename;
 
-  if (newPath === quiz.path) {
+  if (newPath === cleanSource) {
     return { success: true, newPath };
   }
 
-  // 2. Commit file to new location
-  const commitRes = await commitFileToGitHub(
-    cleanDest,
-    quiz.filename,
-    content,
-    `Move ${quiz.filename} to ${cleanDest} via Nihrantz Quiz Explorer`,
-    cfg
-  );
+  try {
+    const head = await getBranchHead(cfg);
+    if (!head.ok) return { success: false, error: head.error };
 
-  if (!commitRes.success) {
-    return { success: false, error: `Failed to write file to new location: ${commitRes.error}` };
+    let blobSha = quiz.sha;
+    let blobMode: '100644' | '100755' = '100644';
+
+    if (!blobSha) {
+      const tree = await getRecursiveTreeEntries(cfg, head.treeSha);
+      if (!tree.ok) return { success: false, error: tree.error };
+      const match = tree.entries.find((e) => e.type === 'blob' && e.path === cleanSource);
+      if (match) {
+        blobSha = match.sha;
+        blobMode = match.mode === '100755' ? '100755' : '100644';
+      }
+    }
+
+    let treeChanges: GitTreeChangeEntry[];
+    if (blobSha) {
+      treeChanges = [
+        { path: newPath, mode: blobMode, type: 'blob', sha: blobSha },
+        { path: cleanSource, mode: blobMode, type: 'blob', sha: null },
+      ];
+    } else {
+      const content = quiz.htmlContent || (await fetchQuizRawHtml(quiz, cfg));
+      treeChanges = [
+        { path: newPath, mode: '100644', type: 'blob', content },
+        { path: cleanSource, mode: '100644', type: 'blob', sha: null },
+      ];
+    }
+
+    const commitRes = await commitGitTreeChanges(
+      cfg,
+      head.commitSha,
+      head.treeSha,
+      treeChanges,
+      `Move ${quiz.filename} to ${cleanDest || 'root'} via Nihrantz Quiz Explorer`
+    );
+
+    if (!commitRes.success) {
+      return { success: false, error: commitRes.error };
+    }
+
+    return { success: true, newPath, treeSha: commitRes.treeSha };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Error moving quiz on GitHub';
+    return { success: false, error: msg };
   }
-
-  // 3. Delete file from old location
-  const delRes = await deleteFileFromGitHub(
-    quiz.path,
-    quiz.sha,
-    `Remove old location after moving ${quiz.filename} to ${cleanDest}`,
-    cfg
-  );
-
-  if (!delRes.success) {
-    console.warn(`File created at ${newPath} but old file delete reported:`, delRes.error);
-  }
-
-  return { success: true, newPath };
 }
 
 /**
- * Move an entire folder and all its contents on GitHub
+ * Fast atomic move of an entire folder and all its contents on GitHub in ONE commit (no blob downloads!)
  */
 export async function moveFolderOnGitHub(
   sourceFolderPath: string,
   targetParentPath: string,
   config?: GitHubConfig
-): Promise<{ success: boolean; error?: string; movedCount?: number }> {
+): Promise<{ success: boolean; error?: string; movedCount?: number; newFolderPath?: string; treeSha?: string }> {
   const cfg = config || getStoredGithubConfig();
   if (!cfg.token) {
     return { success: false, error: 'GitHub Personal Access Token is required to move folders on GitHub.' };
@@ -683,34 +981,22 @@ export async function moveFolderOnGitHub(
   const folderName = cleanSource.split('/').pop() || 'folder';
   const newFolderPath = cleanTargetParent ? `${cleanTargetParent}/${folderName}` : folderName;
 
-  if (cleanSource === newFolderPath) {
-    return { success: true, movedCount: 0 };
+  if (!cleanSource || cleanSource === newFolderPath || newFolderPath.startsWith(`${cleanSource}/`)) {
+    return { success: true, movedCount: 0, newFolderPath: cleanSource };
   }
 
   try {
-    // 1. Get git tree to locate all files under source folder
-    const treeRes = await fetch(
-      `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/trees/${cfg.branch || 'main'}?recursive=1`,
-      {
-        headers: {
-          Authorization: `Bearer ${cfg.token}`,
-          Accept: 'application/vnd.github.v3+json',
-        },
-      }
-    );
+    const head = await getBranchHead(cfg);
+    if (!head.ok) return { success: false, error: head.error };
 
-    if (!treeRes.ok) {
-      return { success: false, error: 'Failed to query git tree from GitHub.' };
-    }
+    const tree = await getRecursiveTreeEntries(cfg, head.treeSha);
+    if (!tree.ok) return { success: false, error: tree.error };
 
-    const data = await treeRes.json();
-    const allEntries: GitTreeEntry[] = data.tree || [];
-    const sourceFiles = allEntries.filter((e) =>
-      e.type === 'blob' && (e.path === cleanSource || e.path.startsWith(`${cleanSource}/`))
+    const sourceFiles = tree.entries.filter(
+      (e) => e.type === 'blob' && (e.path === cleanSource || e.path.startsWith(`${cleanSource}/`))
     );
 
     if (sourceFiles.length === 0) {
-      // Create .gitkeep in new folder location
       await commitFileToGitHub(
         newFolderPath,
         '.gitkeep',
@@ -718,50 +1004,45 @@ export async function moveFolderOnGitHub(
         `Move directory ${cleanSource} to ${newFolderPath}`,
         cfg
       );
-      return { success: true, movedCount: 0 };
+      return { success: true, movedCount: 0, newFolderPath };
     }
 
-    // 2. For each file, fetch content, commit to new destination, and delete from old
-    let count = 0;
+    const newPathSet = new Set<string>();
+    const treeChanges: GitTreeChangeEntry[] = [];
+
     for (const file of sourceFiles) {
-      // Relative path within source folder
-      const relPath = file.path.substring(cleanSource.length).replace(/^\/+/, '');
-      const newFilePath = relPath ? `${newFolderPath}/${relPath}` : newFolderPath;
-      const newFileFolder = newFilePath.split('/').slice(0, -1).join('/') || 'quizzes';
-      const newFileName = newFilePath.split('/').pop() || 'file';
-
-      // Fetch blob content
-      const blobRes = await fetch(file.url, {
-        headers: {
-          Authorization: `Bearer ${cfg.token}`,
-          Accept: 'application/vnd.github.v3.raw',
-        },
-      });
-
-      if (!blobRes.ok) continue;
-      const fileContent = await blobRes.text();
-
-      // Commit to new path
-      await commitFileToGitHub(
-        newFileFolder,
-        newFileName,
-        fileContent,
-        `Move ${file.path} to ${newFilePath}`,
-        cfg
-      );
-
-      // Delete from old path
-      await deleteFileFromGitHub(
-        file.path,
-        file.sha,
-        `Delete old path ${file.path}`,
-        cfg
-      );
-
-      count++;
+      const relativePart = file.path.slice(cleanSource.length).replace(/^\//, '');
+      const targetFilePath = relativePart ? `${newFolderPath}/${relativePart}` : newFolderPath;
+      const mode: '100644' | '100755' = file.mode === '100755' ? '100755' : '100644';
+      newPathSet.add(targetFilePath);
+      treeChanges.push({ path: targetFilePath, mode, type: 'blob', sha: file.sha });
     }
 
-    return { success: true, movedCount: count };
+    for (const file of sourceFiles) {
+      if (!newPathSet.has(file.path)) {
+        const mode: '100644' | '100755' = file.mode === '100755' ? '100755' : '100644';
+        treeChanges.push({ path: file.path, mode, type: 'blob', sha: null });
+      }
+    }
+
+    const commitRes = await commitGitTreeChanges(
+      cfg,
+      head.commitSha,
+      head.treeSha,
+      treeChanges,
+      `Move folder ${cleanSource} to ${newFolderPath} via Nihrantz Quiz Explorer`
+    );
+
+    if (!commitRes.success) {
+      return { success: false, error: commitRes.error };
+    }
+
+    return {
+      success: true,
+      movedCount: sourceFiles.length,
+      newFolderPath,
+      treeSha: commitRes.treeSha,
+    };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Error moving folder on GitHub';
     return { success: false, error: msg };
@@ -769,104 +1050,153 @@ export async function moveFolderOnGitHub(
 }
 
 /**
- * Rename a quiz file and optionally update its title on GitHub
+ * Fast atomic rename of a quiz file (and optional title update) in ONE commit on GitHub.
  */
 export async function renameQuizOnGitHub(
   quiz: QuizItem,
   newFilename: string,
   newTitle?: string,
   config?: GitHubConfig
-): Promise<{ success: boolean; error?: string; newPath?: string }> {
+): Promise<{ success: boolean; error?: string; newPath?: string; treeSha?: string }> {
   const cfg = config || getStoredGithubConfig();
   if (!cfg.token) {
     return { success: false, error: 'GitHub Personal Access Token is required to rename quizzes.' };
   }
 
-  // Ensure .html extension
-  let cleanFilename = newFilename.trim();
+  let cleanFilename = newFilename.trim().replace(/[\/\\]/g, '_');
   if (!cleanFilename.toLowerCase().endsWith('.html')) {
     cleanFilename += '.html';
   }
 
-  const pathParts = quiz.path.split('/');
-  pathParts.pop(); // remove old filename
+  const cleanSource = quiz.path.replace(/^\/+|\/+$/g, '');
+  const pathParts = cleanSource.split('/');
+  pathParts.pop();
   const parentFolder = pathParts.join('/');
   const newPath = parentFolder ? `${parentFolder}/${cleanFilename}` : cleanFilename;
+  const titleChanged = Boolean(newTitle && newTitle.trim() && newTitle.trim() !== quiz.title);
 
-  // 1. Fetch current content
-  let content = await fetchQuizRawHtml(quiz, cfg);
-  if (!content) {
-    return { success: false, error: 'Failed to read quiz HTML content before renaming.' };
+  if (newPath === cleanSource && !titleChanged) {
+    return { success: true, newPath };
   }
 
-  // If newTitle provided and differs from old title, update <title> tag in HTML
-  if (newTitle && newTitle.trim() && newTitle.trim() !== quiz.title) {
-    const trimmedTitle = newTitle.trim();
-    if (content.includes('<title>')) {
-      content = content.replace(/<title>[\s\S]*?<\/title>/i, `<title>${trimmedTitle}</title>`);
-    } else if (content.includes('<head>')) {
-      content = content.replace(/<head>/i, `<head>\n  <title>${trimmedTitle}</title>`);
+  try {
+    // Fast path: title unchanged & filename changed -> reuse blob SHA directly without downloading HTML!
+    if (!titleChanged && newPath !== cleanSource) {
+      const head = await getBranchHead(cfg);
+      if (!head.ok) return { success: false, error: head.error };
+
+      let blobSha = quiz.sha;
+      if (!blobSha) {
+        const tree = await getRecursiveTreeEntries(cfg, head.treeSha);
+        if (tree.ok) {
+          blobSha = tree.entries.find((e) => e.type === 'blob' && e.path === cleanSource)?.sha;
+        }
+      }
+
+      if (blobSha) {
+        const commitRes = await commitGitTreeChanges(
+          cfg,
+          head.commitSha,
+          head.treeSha,
+          [
+            { path: newPath, mode: '100644', type: 'blob', sha: blobSha },
+            { path: cleanSource, mode: '100644', type: 'blob', sha: null },
+          ],
+          `Rename ${quiz.filename} to ${cleanFilename} via Nihrantz Quiz Explorer`
+        );
+        if (!commitRes.success) return { success: false, error: commitRes.error };
+        return { success: true, newPath, treeSha: commitRes.treeSha };
+      }
     }
-  }
 
-  if (newPath === quiz.path) {
-    // Just updating the title/content in place
-    const updateRes = await commitFileToGitHub(
-      parentFolder,
-      cleanFilename,
-      content,
-      `Update title of ${cleanFilename} to "${newTitle}" via Nihrantz Quiz Explorer`,
-      cfg
+    // Content needs <title> update (or blob SHA unavailable) -> fetch HTML + single atomic commit
+    let content = await fetchQuizRawHtml(quiz, cfg);
+    if (!content) {
+      return { success: false, error: 'Failed to read quiz HTML content before renaming.' };
+    }
+
+    if (titleChanged && newTitle) {
+      const trimmedTitle = newTitle.trim();
+      if (content.includes('<title>')) {
+        content = content.replace(/<title>[\s\S]*?<\/title>/i, `<title>${trimmedTitle}</title>`);
+      } else if (content.includes('<head>')) {
+        content = content.replace(/<head>/i, `<head>\n  <title>${trimmedTitle}</title>`);
+      }
+    }
+
+    if (newPath === cleanSource) {
+      const updateRes = await commitFileToGitHub(
+        parentFolder,
+        cleanFilename,
+        content,
+        `Update title of ${cleanFilename} to "${newTitle}" via Nihrantz Quiz Explorer`,
+        cfg,
+        quiz.sha
+      );
+      return { success: updateRes.success, error: updateRes.error, newPath };
+    }
+
+    const head = await getBranchHead(cfg);
+    if (!head.ok) return { success: false, error: head.error };
+
+    const commitRes = await commitGitTreeChanges(
+      cfg,
+      head.commitSha,
+      head.treeSha,
+      [
+        { path: newPath, mode: '100644', type: 'blob', content },
+        { path: cleanSource, mode: '100644', type: 'blob', sha: null },
+      ],
+      `Rename ${quiz.filename} to ${cleanFilename} via Nihrantz Quiz Explorer`
     );
-    return { success: updateRes.success, error: updateRes.error, newPath };
+
+    if (!commitRes.success) return { success: false, error: commitRes.error };
+    return { success: true, newPath, treeSha: commitRes.treeSha };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Error renaming quiz on GitHub';
+    return { success: false, error: msg };
   }
-
-  // 2. Commit file with new name
-  const commitRes = await commitFileToGitHub(
-    parentFolder,
-    cleanFilename,
-    content,
-    `Rename ${quiz.filename} to ${cleanFilename} via Nihrantz Quiz Explorer`,
-    cfg
-  );
-
-  if (!commitRes.success) {
-    return { success: false, error: `Failed to commit renamed file: ${commitRes.error}` };
-  }
-
-  // 3. Delete old file
-  const delRes = await deleteFileFromGitHub(
-    quiz.path,
-    quiz.sha,
-    `Remove old file after renaming to ${cleanFilename}`,
-    cfg
-  );
-
-  if (!delRes.success) {
-    console.warn(`File created at ${newPath} but old file delete reported:`, delRes.error);
-  }
-
-  return { success: true, newPath };
 }
 
 /**
- * Rename a folder and all its contents on GitHub
+ * Rename a folder (including top-level folders like "quizzes") and all its contents on GitHub in ONE fast atomic commit.
  */
 export async function renameFolderOnGitHub(
   folderPath: string,
   newFolderName: string,
   config?: GitHubConfig
-): Promise<{ success: boolean; error?: string; newFolderPath?: string; movedCount?: number }> {
+): Promise<{ success: boolean; error?: string; newFolderPath?: string; movedCount?: number; treeSha?: string }> {
   const cfg = config || getStoredGithubConfig();
   if (!cfg.token) {
     return { success: false, error: 'GitHub Personal Access Token is required to rename folders.' };
   }
 
   const cleanSource = folderPath.replace(/^\/+|\/+$/g, '');
+  if (!cleanSource) {
+    return { success: false, error: 'Cannot rename the virtual repository root directly. Select a folder inside it to rename.' };
+  }
+
   const pathParts = cleanSource.split('/');
   pathParts.pop(); // remove old folder name
   const parentPath = pathParts.join('/');
-  const cleanNewName = newFolderName.trim().replace(/^\/+|\/+$/g, '').replace(/[\/\\]/g, '_');
+
+  const cleanNewName = newFolderName
+    .trim()
+    .replace(/^\/+|\/+$/g, '')
+    .replace(/[\/\\]/g, '_');
+
+  if (!cleanNewName || cleanNewName === '.' || cleanNewName === '..') {
+    return { success: false, error: 'Please enter a valid folder name.' };
+  }
+
+  // Prevent accidentally renaming a top-level folder into a reserved app directory
+  if (!parentPath && (RESERVED_APP_DIRS.has(cleanNewName.toLowerCase()) || cleanNewName.startsWith('.'))) {
+    return {
+      success: false,
+      error: `"${cleanNewName}" is a reserved repository directory. Please choose another folder name.`,
+    };
+  }
+
   const newFolderPath = parentPath ? `${parentPath}/${cleanNewName}` : cleanNewName;
 
   if (cleanSource === newFolderPath) {
@@ -874,100 +1204,71 @@ export async function renameFolderOnGitHub(
   }
 
   try {
-    // 1. Get git tree
-    const treeRes = await fetch(
-      `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/trees/${cfg.branch || 'main'}?recursive=1`,
-      {
-        headers: {
-          Authorization: `Bearer ${cfg.token}`,
-          Accept: 'application/vnd.github.v3+json',
-        },
-      }
-    );
+    // 1. Fetch fresh branch head (commitSha + baseTreeSha in 1 single cache-busted request)
+    const head = await getBranchHead(cfg);
+    if (!head.ok) return { success: false, error: head.error };
 
-    if (!treeRes.ok) {
-      return { success: false, error: 'Failed to query git tree from GitHub.' };
-    }
+    // 2. Get recursive tree (reuses in-memory cache if baseTreeSha matches!)
+    const tree = await getRecursiveTreeEntries(cfg, head.treeSha);
+    if (!tree.ok) return { success: false, error: tree.error };
 
-    const data = await treeRes.json();
-    const allEntries: GitTreeEntry[] = data.tree || [];
-    const sourceFiles = allEntries.filter((e) =>
-      e.type === 'blob' && (e.path === cleanSource || e.path.startsWith(`${cleanSource}/`))
+    const sourceFiles = tree.entries.filter(
+      (e) => e.type === 'blob' && (e.path === cleanSource || e.path.startsWith(`${cleanSource}/`))
     );
 
     if (sourceFiles.length === 0) {
-      // Create .gitkeep in new folder location
-      await commitFileToGitHub(
+      // Folder had no committed blobs yet (e.g. only local); create .gitkeep at new folder path
+      const createRes = await commitFileToGitHub(
         newFolderPath,
         '.gitkeep',
         `# Renamed directory\n`,
         `Rename directory ${cleanSource} to ${newFolderPath}`,
         cfg
       );
+      if (!createRes.success) {
+        return { success: false, error: createRes.error };
+      }
       return { success: true, newFolderPath, movedCount: 0 };
     }
 
-    const branch = cfg.branch || 'main';
-    const headers = {
-      Authorization: `Bearer ${cfg.token}`,
-      Accept: 'application/vnd.github.v3+json',
-      'Content-Type': 'application/json',
-    };
+    // 3. Build deduplicated, collision-safe atomic tree changes
+    const newPathSet = new Set<string>();
+    const treeChanges: GitTreeChangeEntry[] = [];
 
-    const refRes = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/ref/heads/${branch}`, { headers });
-    if (!refRes.ok) {
-      return { success: false, error: `Failed to fetch branch ref (${refRes.status})` };
-    }
-    const latestCommitSha: string = (await refRes.json()).object.sha;
-
-    const commitRes = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/commits/${latestCommitSha}`, { headers });
-    if (!commitRes.ok) {
-      return { success: false, error: `Failed to fetch base commit (${commitRes.status})` };
-    }
-    const baseTreeSha: string = (await commitRes.json()).tree.sha;
-
-    const treeEntries: Array<{ path: string; mode: '100644'; type: 'blob'; sha: string | null }> = [];
     for (const file of sourceFiles) {
       const relativePart = file.path.slice(cleanSource.length).replace(/^\//, '');
       const targetFilePath = relativePart ? `${newFolderPath}/${relativePart}` : newFolderPath;
-      treeEntries.push({ path: targetFilePath, mode: '100644', type: 'blob', sha: file.sha });
-      treeEntries.push({ path: file.path, mode: '100644', type: 'blob', sha: null });
+      const mode: '100644' | '100755' = file.mode === '100755' ? '100755' : '100644';
+      newPathSet.add(targetFilePath);
+      treeChanges.push({ path: targetFilePath, mode, type: 'blob', sha: file.sha });
     }
 
-    const newTreeRes = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/trees`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ base_tree: baseTreeSha, tree: treeEntries }),
-    });
-    if (!newTreeRes.ok) {
-      return { success: false, error: `Failed to create tree (${newTreeRes.status})` };
-    }
-    const newTreeSha: string = (await newTreeRes.json()).sha;
-
-    const newCommitRes = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/commits`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        message: `Rename folder ${cleanSource} to ${newFolderPath}`,
-        tree: newTreeSha,
-        parents: [latestCommitSha],
-      }),
-    });
-    if (!newCommitRes.ok) {
-      return { success: false, error: `Failed to create commit (${newCommitRes.status})` };
-    }
-    const newCommitSha: string = (await newCommitRes.json()).sha;
-
-    const patchRes = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/refs/heads/${branch}`, {
-      method: 'PATCH',
-      headers,
-      body: JSON.stringify({ sha: newCommitSha, force: false }),
-    });
-    if (!patchRes.ok) {
-      return { success: false, error: `Failed to update branch (${patchRes.status})` };
+    for (const file of sourceFiles) {
+      if (!newPathSet.has(file.path)) {
+        const mode: '100644' | '100755' = file.mode === '100755' ? '100755' : '100644';
+        treeChanges.push({ path: file.path, mode, type: 'blob', sha: null });
+      }
     }
 
-    return { success: true, newFolderPath, movedCount: sourceFiles.length };
+    // 4. Commit all renames in ONE single atomic commit
+    const commitRes = await commitGitTreeChanges(
+      cfg,
+      head.commitSha,
+      head.treeSha,
+      treeChanges,
+      `Rename folder ${cleanSource} to ${newFolderPath} via Nihrantz Quiz Explorer`
+    );
+
+    if (!commitRes.success) {
+      return { success: false, error: commitRes.error };
+    }
+
+    return {
+      success: true,
+      newFolderPath,
+      movedCount: sourceFiles.length,
+      treeSha: commitRes.treeSha,
+    };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Error renaming folder on GitHub';
     return { success: false, error: msg };
@@ -979,15 +1280,8 @@ export async function renameFolderOnGitHub(
  */
 export async function testGitHubConnection(config: GitHubConfig): Promise<{ valid: boolean; message: string; permissions?: string }> {
   try {
-    const headers: Record<string, string> = {
-      Accept: 'application/vnd.github.v3+json',
-    };
-    if (config.token) {
-      headers.Authorization = `Bearer ${config.token}`;
-    }
-
     const res = await fetch(`https://api.github.com/repos/${config.owner}/${config.repo}`, {
-      headers,
+      headers: buildApiHeaders(config.token),
     });
 
     if (!res.ok) {
@@ -1010,180 +1304,202 @@ export async function testGitHubConnection(config: GitHubConfig): Promise<{ vali
 }
 
 /**
- * Fetch repository contents from GitHub via REST API
- * Uses Git Trees API or Contents API to dynamically build directory tree
+ * Fast repository tree sync from GitHub.
+ * - If forceTreeSha is provided (right after a local commit), fetches that exact immutable tree in 1 request.
+ * - Otherwise checks branch head SHA (tiny ~200B response) and skips re-downloading the tree if unchanged!
  */
-export async function fetchGitHubQuizTree(config?: GitHubConfig): Promise<{ success: boolean; rootFolder?: FolderNode; error?: string }> {
+export async function fetchGitHubQuizTree(
+  config?: GitHubConfig,
+  options?: { forceTreeSha?: string; forceRefresh?: boolean }
+): Promise<{ success: boolean; rootFolder?: FolderNode; unchanged?: boolean; commitSha?: string; treeSha?: string; error?: string }> {
   const cfg = config || getStoredGithubConfig();
-  const headers: Record<string, string> = {
-    Accept: 'application/vnd.github.v3+json',
-  };
-  if (cfg.token) {
-    headers.Authorization = `Bearer ${cfg.token}`;
-  }
+  const repoKey = getRepoKey(cfg);
 
   try {
-    // Attempt fast Git Tree recursive API first (1 single HTTP request for entire tree)
-    const treeUrl = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/trees/${cfg.branch || 'main'}?recursive=1`;
-    const res = await fetch(treeUrl, { headers });
+    // Fast path 1: caller already knows the exact new treeSha right after a commit!
+    if (options?.forceTreeSha) {
+      const tree = await getRecursiveTreeEntries(cfg, options.forceTreeSha);
+      if (tree.ok) {
+        const rootFolder = buildTreeFromGitTreeEntries(tree.entries, cfg);
+        saveTreeSnapshot(cfg, {
+          repoKey,
+          commitSha: '',
+          treeSha: tree.treeSha,
+          entries: tree.entries,
+          rootFolder,
+          timestamp: Date.now(),
+        });
+        return { success: true, rootFolder, treeSha: tree.treeSha };
+      }
+    }
 
+    // Fast path 2: check fresh branch head SHA (cache-busted 1-request lookup)
+    const head = await getBranchHead(cfg);
+    if (head.ok) {
+      // Skip downloading the entire recursive tree if nothing changed on GitHub!
+      if (
+        !options?.forceRefresh &&
+        memoryTreeCache &&
+        memoryTreeCache.repoKey === repoKey &&
+        memoryTreeCache.treeSha === head.treeSha
+      ) {
+        return {
+          success: true,
+          rootFolder: memoryTreeCache.rootFolder,
+          unchanged: true,
+          commitSha: head.commitSha,
+          treeSha: head.treeSha,
+        };
+      }
+
+      const tree = await getRecursiveTreeEntries(cfg, head.treeSha);
+      if (tree.ok) {
+        const rootFolder = buildTreeFromGitTreeEntries(tree.entries, cfg);
+        saveTreeSnapshot(cfg, {
+          repoKey,
+          commitSha: head.commitSha,
+          treeSha: tree.treeSha,
+          entries: tree.entries,
+          rootFolder,
+          timestamp: Date.now(),
+        });
+        return {
+          success: true,
+          rootFolder,
+          commitSha: head.commitSha,
+          treeSha: tree.treeSha,
+        };
+      }
+    }
+
+    // Fallback: direct recursive tree fetch by branch name (cache-busted)
+    const treeUrl = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/trees/${encodeURIComponent(cfg.branch || 'main')}?recursive=1&t=${Date.now()}`;
+    const res = await fetch(treeUrl, { headers: buildApiHeaders(cfg.token) });
     if (res.ok) {
       const data = await res.json();
       if (data.tree && Array.isArray(data.tree)) {
-        return { success: true, rootFolder: buildTreeFromGitTreeEntries(data.tree, cfg) };
-      }
-    }
-
-    // Fallback to Contents API: GET /repos/{owner}/{repo}/contents/quizzes
-    const contentsUrl = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/contents/quizzes?ref=${cfg.branch || 'main'}`;
-    const contentsRes = await fetch(contentsUrl, { headers });
-
-    if (!contentsRes.ok) {
-      const errData = await contentsRes.json().catch(() => ({}));
-      return { success: false, error: errData.message || `GitHub returned HTTP ${contentsRes.status}` };
-    }
-
-    const contents = await contentsRes.json();
-    if (!Array.isArray(contents)) {
-      return { success: false, error: 'Contents API returned unexpected response' };
-    }
-
-    const root: FolderNode = {
-      id: 'root-quizzes',
-      name: 'quizzes',
-      path: 'quizzes',
-      folders: [],
-      quizzes: [],
-    };
-
-    // Process top-level items and subfolders
-    for (const item of contents) {
-      if (item.type === 'dir') {
-        const subfolderNode: FolderNode = {
-          id: item.name,
-          name: item.name,
-          path: `quizzes/${item.name}`,
-          folders: [],
-          quizzes: [],
-        };
-        root.folders.push(subfolderNode);
-
-        // Fetch subfolder contents
-        try {
-          const subRes = await fetch(
-            `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/contents/quizzes/${item.name}?ref=${cfg.branch || 'main'}`,
-            { headers }
-          );
-          if (subRes.ok) {
-            const subContents = await subRes.json();
-            if (Array.isArray(subContents)) {
-              for (const subItem of subContents) {
-                if (subItem.name.endsWith('.html')) {
-                  const cleanTitle = subItem.name.replace('.html', '').replace(/_/g, ' ');
-                  subfolderNode.quizzes.push({
-                    id: subItem.sha || subItem.name,
-                    title: cleanTitle.charAt(0).toUpperCase() + cleanTitle.slice(1),
-                    filename: subItem.name,
-                    path: subItem.path || `quizzes/${item.name}/${subItem.name}`,
-                    category: item.name.charAt(0).toUpperCase() + item.name.slice(1).replace(/_/g, ' '),
-                    questionCount: 5,
-                    estimatedMinutes: 4,
-                    difficulty: 'Intermediate',
-                    tags: ['github', item.name.toLowerCase()],
-                    dateModified: new Date().toISOString().split('T')[0],
-                    size: `${((subItem.size || 4096) / 1024).toFixed(1)} KB`,
-                    author: cfg.owner,
-                    rawUrl: subItem.download_url || `https://raw.githubusercontent.com/${cfg.owner}/${cfg.repo}/${cfg.branch || 'main'}/${subItem.path}`,
-                    sha: subItem.sha,
-                  });
-                }
-              }
-            }
-          }
-        } catch (e) {}
-      } else if (item.name.endsWith('.html')) {
-        const cleanTitle = item.name.replace('.html', '').replace(/_/g, ' ');
-        root.quizzes.push({
-          id: item.sha || item.name,
-          title: cleanTitle.charAt(0).toUpperCase() + cleanTitle.slice(1),
-          filename: item.name,
-          path: item.path || `quizzes/${item.name}`,
-          category: 'General',
-          questionCount: 5,
-          estimatedMinutes: 4,
-          difficulty: 'Intermediate',
-          tags: ['github', 'live'],
-          dateModified: new Date().toISOString().split('T')[0],
-          size: `${((item.size || 4096) / 1024).toFixed(1)} KB`,
-          author: cfg.owner,
-          rawUrl: item.download_url || `https://raw.githubusercontent.com/${cfg.owner}/${cfg.repo}/${cfg.branch || 'main'}/${item.path}`,
-          sha: item.sha,
+        const rootFolder = buildTreeFromGitTreeEntries(data.tree, cfg);
+        saveTreeSnapshot(cfg, {
+          repoKey,
+          commitSha: '',
+          treeSha: data.sha || '',
+          entries: data.tree,
+          rootFolder,
+          timestamp: Date.now(),
         });
+        return { success: true, rootFolder, treeSha: data.sha };
       }
     }
 
-    return { success: true, rootFolder: root };
+    const errData = await res.json().catch(() => ({}));
+    return { success: false, error: errData.message || `GitHub returned HTTP ${res.status}` };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Unknown network failure';
     return { success: false, error: msg };
   }
 }
 
-interface GitTreeEntry {
-  path: string;
-  mode: string;
-  type: 'tree' | 'blob';
-  sha: string;
-  size?: number;
-  url: string;
+function isIgnoredRepoPath(p: string): boolean {
+  if (!p) return true;
+  if (p === 'index.html') return true;
+  const firstSegment = p.split('/')[0];
+  if (firstSegment.startsWith('.')) return true;
+  if (RESERVED_APP_DIRS.has(firstSegment.toLowerCase())) return true;
+  if (IGNORED_PREFIXES.some((prefix) => p === prefix.slice(0, -1) || p.startsWith(prefix))) {
+    return true;
+  }
+  return false;
 }
 
+/**
+ * Dynamically build the folder/quiz tree from GitHub Git Tree entries.
+ * - Supports ANY top-level folder name (so renaming "quizzes" to any custom name works seamlessly!).
+ * - When a single top-level content folder exists, it becomes the root node directly with its real GitHub path.
+ * - When multiple top-level content folders exist (e.g. both "All/" and "quizzes/"), exposes a clean
+ *   virtual repository root (path: '') containing each top-level folder with its exact real GitHub path.
+ */
 function buildTreeFromGitTreeEntries(entries: GitTreeEntry[], cfg: GitHubConfig): FolderNode {
-  const hasQuizzesDir = entries.some((e) => e.path === 'quizzes' || e.path.startsWith('quizzes/'));
-  const rootName = hasQuizzesDir ? 'quizzes' : 'All';
+  const contentEntries = entries.filter(
+    (e) =>
+      !isIgnoredRepoPath(e.path) &&
+      (e.type === 'tree' || e.path.endsWith('.html') || e.path.endsWith('.gitkeep'))
+  );
 
-  const root: FolderNode = {
-    id: 'root-quizzes',
-    name: rootName,
-    path: rootName,
-    folders: [],
-    quizzes: [],
-  };
+  // Discover all top-level content directories and any loose root HTML files
+  const topLevelDirs = new Set<string>();
+  let hasRootHtmlFiles = false;
 
-  const IGNORED_PREFIXES = ['src/', 'public/', 'dist/', '.github/', 'node_modules/', 'assets/'];
-  const isIgnored = (p: string) =>
-    p === 'index.html' ||
-    p.startsWith('.') ||
-    IGNORED_PREFIXES.some((prefix) => p === prefix.slice(0, -1) || p.startsWith(prefix));
+  for (const entry of contentEntries) {
+    const parts = entry.path.split('/');
+    if (parts.length > 1) {
+      topLevelDirs.add(parts[0]);
+    } else if (entry.type === 'tree') {
+      topLevelDirs.add(parts[0]);
+    } else if (entry.type === 'blob' && entry.path.endsWith('.html')) {
+      hasRootHtmlFiles = true;
+    }
+  }
 
-  const quizEntries = hasQuizzesDir
-    ? entries.filter((e) => e.path.startsWith('quizzes/') || e.path === 'quizzes')
-    : entries.filter((e) => !isIgnored(e.path) && (e.type === 'tree' || e.path.endsWith('.html') || e.path.endsWith('.gitkeep')));
+  let root: FolderNode;
+  let stripRootPrefix = false;
 
-  for (const entry of quizEntries) {
-    if (entry.path === rootName) continue;
+  if (topLevelDirs.size === 1 && !hasRootHtmlFiles) {
+    // Single top-level content folder (e.g. "quizzes", or whatever the user renamed it to!)
+    const singleRootName = Array.from(topLevelDirs)[0];
+    root = {
+      id: `root-${singleRootName}`,
+      name: singleRootName,
+      path: singleRootName,
+      folders: [],
+      quizzes: [],
+    };
+    stripRootPrefix = true;
+  } else if (topLevelDirs.size === 0 && !hasRootHtmlFiles) {
+    // Empty repository fallback
+    root = {
+      id: 'root-quizzes',
+      name: 'quizzes',
+      path: 'quizzes',
+      folders: [],
+      quizzes: [],
+    };
+    stripRootPrefix = true;
+  } else {
+    // Multiple top-level content folders (e.g. "All/" and "quizzes/") -> virtual repo root with real child paths!
+    root = {
+      id: 'root-library',
+      name: 'Library',
+      path: '',
+      folders: [],
+      quizzes: [],
+    };
+    stripRootPrefix = false;
+  }
+
+  for (const entry of contentEntries) {
+    if (stripRootPrefix && entry.path === root.path) continue;
     const rawParts = entry.path.split('/');
-    const parts = rawParts[0] === rootName ? rawParts.slice(1) : rawParts;
+    const parts = stripRootPrefix && rawParts[0] === root.path ? rawParts.slice(1) : rawParts;
     if (parts.length === 0) continue;
 
     if (entry.type === 'tree') {
-      // It's a folder
       ensureFolderExists(root, parts);
     } else if (entry.type === 'blob' && entry.path.endsWith('.gitkeep')) {
-      // Directory preserved via .gitkeep
       const folderParts = parts.slice(0, -1);
-      ensureFolderExists(root, folderParts);
+      if (folderParts.length > 0) {
+        ensureFolderExists(root, folderParts);
+      }
     } else if (entry.type === 'blob' && entry.path.endsWith('.html')) {
-      // It's an HTML quiz/lesson file
       const folderParts = parts.slice(0, -1);
       const filename = parts[parts.length - 1];
-      const targetFolder = ensureFolderExists(root, folderParts);
+      const targetFolder = folderParts.length > 0 ? ensureFolderExists(root, folderParts) : root;
 
-      const categoryName = folderParts.length > 0 
-        ? folderParts[0].charAt(0).toUpperCase() + folderParts[0].slice(1).replace(/_/g, ' ')
-        : filename.includes('immunology') || filename.includes('Untitled-1')
-        ? 'Immunology'
-        : 'General';
+      const categoryName =
+        folderParts.length > 0
+          ? folderParts[0].charAt(0).toUpperCase() + folderParts[0].slice(1).replace(/_/g, ' ')
+          : filename.includes('immunology') || filename.includes('Untitled-1')
+          ? 'Immunology'
+          : 'General';
 
       let cleanTitle = filename.replace('.html', '').replace(/_/g, ' ');
       if (filename === 'Untitled-1.html') {
@@ -1194,9 +1510,11 @@ function buildTreeFromGitTreeEntries(entries: GitTreeEntry[], cfg: GitHubConfig)
         cleanTitle = cleanTitle.charAt(0).toUpperCase() + cleanTitle.slice(1);
       }
 
+      const encodedEntryPath = encodeGitHubPath(entry.path);
+
       targetFolder.quizzes = targetFolder.quizzes || [];
       targetFolder.quizzes.push({
-        id: entry.sha || filename,
+        id: entry.sha || entry.path,
         title: cleanTitle,
         filename,
         path: entry.path,
@@ -1208,8 +1526,8 @@ function buildTreeFromGitTreeEntries(entries: GitTreeEntry[], cfg: GitHubConfig)
         dateModified: new Date().toISOString().split('T')[0],
         size: entry.size ? `${(entry.size / 1024).toFixed(1)} KB` : '4.5 KB',
         author: cfg.owner,
-        rawUrl: `https://raw.githubusercontent.com/${cfg.owner}/${cfg.repo}/${cfg.branch || 'main'}/${entry.path}`,
-        gitHubUrl: `https://github.com/${cfg.owner}/${cfg.repo}/blob/${cfg.branch || 'main'}/${entry.path}`,
+        rawUrl: `https://raw.githubusercontent.com/${cfg.owner}/${cfg.repo}/${cfg.branch || 'main'}/${encodedEntryPath}`,
+        gitHubUrl: `https://github.com/${cfg.owner}/${cfg.repo}/blob/${cfg.branch || 'main'}/${encodedEntryPath}`,
         sha: entry.sha,
         syncStatus: 'synced',
       });
@@ -1230,15 +1548,9 @@ export async function fetchLatestGitHubCommit(config?: GitHubConfig): Promise<{
 } | null> {
   const cfg = config || getStoredGithubConfig();
   try {
-    const headers: Record<string, string> = {
-      Accept: 'application/vnd.github.v3+json',
-    };
-    if (cfg.token) {
-      headers.Authorization = `Bearer ${cfg.token}`;
-    }
     const res = await fetch(
-      `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/commits/${cfg.branch || 'main'}`,
-      { headers }
+      `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/commits/${encodeURIComponent(cfg.branch || 'main')}?t=${Date.now()}`,
+      { headers: buildApiHeaders(cfg.token) }
     );
     if (!res.ok) return null;
     const data = await res.json();
@@ -1254,7 +1566,25 @@ export async function fetchLatestGitHubCommit(config?: GitHubConfig): Promise<{
 }
 
 /**
- * Synchronize a local quiz file directly to GitHub
+ * Resolve HTML content of a local quiz for syncing
+ */
+async function readLocalQuizContent(quiz: QuizItem): Promise<string | null> {
+  if (quiz.htmlContent) return quiz.htmlContent;
+  const candidatePaths = [`/${quiz.path}`, `/${quiz.filename}`, `/quizzes/${quiz.filename}`];
+  for (const p of candidatePaths) {
+    try {
+      const res = await fetch(p);
+      if (res.ok) {
+        const text = await res.text();
+        if (text && text.trim().length > 0) return text;
+      }
+    } catch (e) {}
+  }
+  return null;
+}
+
+/**
+ * Synchronize a single local quiz file directly to GitHub
  */
 export async function syncLocalQuizToGitHub(
   quiz: QuizItem,
@@ -1268,27 +1598,7 @@ export async function syncLocalQuizToGitHub(
     };
   }
 
-  // Obtain content
-  let content = quiz.htmlContent;
-  if (!content) {
-    try {
-      const candidatePaths = [
-        `/${quiz.path}`,
-        `/${quiz.filename}`,
-        `/quizzes/${quiz.filename}`,
-      ];
-      for (const p of candidatePaths) {
-        try {
-          const res = await fetch(p);
-          if (res.ok) {
-            content = await res.text();
-            if (content && content.trim().length > 0) break;
-          }
-        } catch (e) {}
-      }
-    } catch (e) {}
-  }
-
+  const content = await readLocalQuizContent(quiz);
   if (!content) {
     return {
       success: false,
@@ -1297,27 +1607,75 @@ export async function syncLocalQuizToGitHub(
   }
 
   const folderParts = quiz.path.split('/');
-  folderParts.pop(); // remove filename
+  folderParts.pop();
   const folderPath = folderParts.join('/') || 'quizzes';
 
-  return await commitFileToGitHub(
+  return commitFileToGitHub(
     folderPath,
     quiz.filename,
     content,
     `Sync ${quiz.filename} to GitHub via Nihrantz Quiz Explorer`,
-    cfg
+    cfg,
+    quiz.sha
   );
 }
 
 /**
- * Fast batch commit using the GitHub Git Data API (Trees + Commit + Ref update).
- * Uploads multiple files in a single commit instead of sequential GET + PUT per file.
+ * Fast batch sync of multiple pending local quizzes to GitHub in ONE single atomic commit!
+ */
+export async function syncAllLocalQuizzesToGitHub(
+  quizzes: QuizItem[],
+  config?: GitHubConfig
+): Promise<{ success: boolean; count: number; treeSha?: string; commitUrl?: string; error?: string }> {
+  const cfg = config || getStoredGithubConfig();
+  if (!cfg.token) {
+    return {
+      success: false,
+      count: 0,
+      error: 'GitHub Personal Access Token (PAT with repo scope) is required to push changes to GitHub.',
+    };
+  }
+  if (quizzes.length === 0) {
+    return { success: true, count: 0 };
+  }
+
+  // Read all local file contents in parallel
+  const loaded = await Promise.all(
+    quizzes.map(async (q) => ({
+      path: q.path.replace(/^\/+|\/+$/g, ''),
+      content: await readLocalQuizContent(q),
+    }))
+  );
+
+  const validFiles = loaded.filter((f): f is { path: string; content: string } => Boolean(f.content));
+  if (validFiles.length === 0) {
+    return { success: false, count: 0, error: 'Could not read local content for any pending quizzes.' };
+  }
+
+  const res = await batchCommitFilesToGitHub(
+    validFiles,
+    `Sync ${validFiles.length} quiz${validFiles.length === 1 ? '' : 'zes'} to GitHub via Nihrantz Quiz Explorer`,
+    cfg
+  );
+
+  return {
+    success: res.success,
+    count: res.success ? validFiles.length : 0,
+    treeSha: res.treeSha,
+    commitUrl: res.commitUrl,
+    error: res.error,
+  };
+}
+
+/**
+ * Fast batch commit using the GitHub Git Data API (1 head fetch + 1 tree + 1 commit + 1 ref update = 4 requests total).
+ * Uploads any number of files in a single atomic commit.
  */
 export async function batchCommitFilesToGitHub(
   files: Array<{ path: string; content: string }>,
   commitMessage: string,
   config?: GitHubConfig
-): Promise<{ success: boolean; commitUrl?: string; error?: string; count?: number }> {
+): Promise<{ success: boolean; commitUrl?: string; treeSha?: string; commitSha?: string; error?: string; count?: number }> {
   const cfg = config || getStoredGithubConfig();
   if (!cfg.token) {
     return { success: false, error: 'GitHub Personal Access Token is required to commit files to GitHub.' };
@@ -1326,104 +1684,57 @@ export async function batchCommitFilesToGitHub(
     return { success: true, count: 0 };
   }
 
-  const branch = cfg.branch || 'main';
-  const headers = {
-    Authorization: `Bearer ${cfg.token}`,
-    Accept: 'application/vnd.github.v3+json',
-    'Content-Type': 'application/json',
-  };
-
   try {
-    // 1. Get latest commit SHA on branch
-    const refRes = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/ref/heads/${branch}`, { headers });
-    if (!refRes.ok) {
-      const err = await refRes.json().catch(() => ({}));
-      return { success: false, error: err.message || `Failed to fetch branch ref (${refRes.status})` };
+    // 1. Get latest commit SHA + base tree SHA in 1 single cache-busted request
+    const head = await getBranchHead(cfg);
+    if (!head.ok) {
+      return { success: false, error: head.error };
     }
-    const refData = await refRes.json();
-    const latestCommitSha: string = refData.object.sha;
 
-    // 2. Get base tree SHA from latest commit
-    const commitRes = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/commits/${latestCommitSha}`, { headers });
-    if (!commitRes.ok) {
-      return { success: false, error: `Failed to fetch base commit (${commitRes.status})` };
-    }
-    const commitData = await commitRes.json();
-    const baseTreeSha: string = commitData.tree.sha;
-
-    // 3. Create a new tree with all files in one request
-    const treeEntries = files.map((f) => ({
+    // 2. Build tree entries and commit all files in ONE atomic commit
+    const treeEntries: GitTreeChangeEntry[] = files.map((f) => ({
       path: f.path.replace(/^\/+|\/+$/g, ''),
-      mode: '100644' as const,
-      type: 'blob' as const,
+      mode: '100644',
+      type: 'blob',
       content: f.content,
     }));
 
-    const treeRes = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/trees`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        base_tree: baseTreeSha,
-        tree: treeEntries,
-      }),
-    });
-    if (!treeRes.ok) {
-      const err = await treeRes.json().catch(() => ({}));
-      return { success: false, error: err.message || `Failed to create Git tree (${treeRes.status})` };
-    }
-    const treeData = await treeRes.json();
+    const commitRes = await commitGitTreeChanges(
+      cfg,
+      head.commitSha,
+      head.treeSha,
+      treeEntries,
+      commitMessage
+    );
 
-    // 4. Create the single commit
-    const newCommitRes = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/commits`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        message: commitMessage,
-        tree: treeData.sha,
-        parents: [latestCommitSha],
-      }),
-    });
-    if (!newCommitRes.ok) {
-      const err = await newCommitRes.json().catch(() => ({}));
-      return { success: false, error: err.message || `Failed to create commit (${newCommitRes.status})` };
-    }
-    const newCommitData = await newCommitRes.json();
-
-    // 5. Update branch ref
-    const updateRefRes = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/refs/heads/${branch}`, {
-      method: 'PATCH',
-      headers,
-      body: JSON.stringify({
-        sha: newCommitData.sha,
-        force: false,
-      }),
-    });
-    if (!updateRefRes.ok) {
-      const err = await updateRefRes.json().catch(() => ({}));
-      return { success: false, error: err.message || `Failed to update branch ref (${updateRefRes.status})` };
+    if (!commitRes.success) {
+      return { success: false, error: commitRes.error };
     }
 
     return {
       success: true,
-      commitUrl: `https://github.com/${cfg.owner}/${cfg.repo}/commit/${newCommitData.sha}`,
+      commitUrl: commitRes.commitUrl,
+      treeSha: commitRes.treeSha,
+      commitSha: commitRes.commitSha,
       count: files.length,
     };
-  } catch (err: any) {
-    return { success: false, error: err?.message || 'Batch commit failed' };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Batch commit failed';
+    return { success: false, error: msg };
   }
 }
 
 function ensureFolderExists(root: FolderNode, parts: string[]): FolderNode {
   let curr = root;
-  let cumulative = root.path;
+  let cumulative = root.path.replace(/^\/+|\/+$/g, '');
 
   for (const part of parts) {
-    cumulative += `/${part}`;
+    cumulative = cumulative ? `${cumulative}/${part}` : part;
     curr.folders = curr.folders || [];
     let found = curr.folders.find((f) => f.name === part);
     if (!found) {
       found = {
-        id: part,
+        id: cumulative,
         name: part,
         path: cumulative,
         folders: [],

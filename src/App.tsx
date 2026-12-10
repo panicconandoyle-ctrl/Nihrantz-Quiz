@@ -35,10 +35,12 @@ import {
   getStoredGithubConfig, 
   hasAdminToken, 
   fetchGitHubQuizTree,
+  getCachedGitHubTree,
   deleteFileFromGitHub,
   deleteFolderFromGitHub,
   batchDeleteFromGitHub,
   syncLocalQuizToGitHub,
+  syncAllLocalQuizzesToGitHub,
   moveQuizOnGitHub,
   moveFolderOnGitHub,
   renameQuizOnGitHub,
@@ -71,13 +73,25 @@ import {
 } from './utils/audio';
 
 export default function App() {
-  // Manifest & Tree Data
-  const [manifest, setManifest] = useState<QuizManifest>(defaultManifest);
+  // Manifest & Tree Data (hydrate instantly from cached GitHub tree if available)
+  const [manifest, setManifest] = useState<QuizManifest>(() => {
+    const cachedRoot = getCachedGitHubTree();
+    if (cachedRoot) {
+      const cfg = getStoredGithubConfig();
+      return {
+        name: `${cfg.owner}/${cfg.repo} Quizzes`,
+        version: 'GitHub Live Synchronized',
+        lastUpdated: new Date().toISOString().split('T')[0],
+        folders: [cachedRoot],
+      };
+    }
+    return defaultManifest;
+  });
   const rootFolder: FolderNode = manifest.folders[0] || defaultManifest.folders[0];
 
   // Path & History Navigation
-  const [currentPath, setCurrentPath] = useState<string>('quizzes');
-  const [navHistory, setNavHistory] = useState<string[]>(['quizzes']);
+  const [currentPath, setCurrentPath] = useState<string>(() => rootFolder.path);
+  const [navHistory, setNavHistory] = useState<string[]>(() => [rootFolder.path]);
   const [historyIndex, setHistoryIndex] = useState<number>(0);
 
   // Search & Filter
@@ -205,97 +219,108 @@ export default function App() {
     return allCurrentQuizzes.filter(q => q.syncStatus === 'pending_sync');
   }, [allCurrentQuizzes]);
 
-  const loadRepositoryData = useCallback(async (isSilent = false) => {
-    if (!isSilent) setIsLoadingRepo(true);
-    const currentCfg = getStoredGithubConfig();
-    setGhConfig(currentCfg);
-    setGithubRepoInfo({ owner: currentCfg.owner, repo: currentCfg.repo });
-    setIsAdminActive(hasAdminToken());
+  // Load Creator Support config asynchronously once on mount (never blocks quiz/folder sync)
+  useEffect(() => {
+    const loadSupport = async () => {
+      const currentCfg = getStoredGithubConfig();
+      const [ghSupport, localSupport] = await Promise.all([
+        currentCfg.owner && currentCfg.repo
+          ? fetchSupportConfigFromGitHub(currentCfg).catch(() => null)
+          : Promise.resolve(null),
+        fetch('/creator_support.json')
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+      ]);
 
-    // 1. Fetch live repository tree directly from GitHub REST API
-    let gitHubRoot: FolderNode | null = null;
-    if (currentCfg.owner && currentCfg.repo) {
-      try {
-        const ghResult = await fetchGitHubQuizTree(currentCfg);
-        if (ghResult.success && ghResult.rootFolder) {
-          gitHubRoot = ghResult.rootFolder;
-        }
-      } catch (e) {
-        console.warn('GitHub live fetch error:', e);
+      const mergedIncoming = ghSupport && (ghSupport.customQrImageUrl || ghSupport.accountNumber)
+        ? ghSupport
+        : localSupport && (localSupport.customQrImageUrl || localSupport.accountNumber)
+        ? localSupport
+        : null;
+
+      if (mergedIncoming) {
+        setSupportConfig((prev) => {
+          const merged = {
+            ...prev,
+            ...mergedIncoming,
+            customQrImageUrl: mergedIncoming.customQrImageUrl || prev.customQrImageUrl,
+          };
+          try {
+            localStorage.setItem('nihrantz_creator_support_config', JSON.stringify(merged));
+          } catch (_) {}
+          return merged;
+        });
       }
-
-      // Sync Creator Support configuration & QR code from GitHub repository
-      try {
-        const ghSupport = await fetchSupportConfigFromGitHub(currentCfg);
-        if (ghSupport && (ghSupport.customQrImageUrl || ghSupport.accountNumber)) {
-          setSupportConfig(prev => {
-            const merged = { ...prev, ...ghSupport };
-            try {
-              localStorage.setItem('nihrantz_creator_support_config', JSON.stringify(merged));
-            } catch (_) {}
-            return merged;
-          });
-        }
-      } catch (e) {
-        console.warn('Could not sync creator support config from GitHub:', e);
-      }
-    }
-
-    // Fallback: load static creator_support.json if local QR or support details are stored locally
-    try {
-      const localSupportRes = await fetch('/creator_support.json');
-      if (localSupportRes.ok) {
-        const localSupport = await localSupportRes.json();
-        if (localSupport && (localSupport.customQrImageUrl || localSupport.accountNumber)) {
-          setSupportConfig(prev => {
-            const merged = { ...localSupport, ...prev, customQrImageUrl: prev.customQrImageUrl || localSupport.customQrImageUrl };
-            return merged;
-          });
-        }
-      }
-    } catch (_) {}
-
-    // 2. Fetch local manifest to discover any local quizzes not yet pushed to GitHub
-    let localManifest = defaultManifest;
-    try {
-      const res = await fetch('/quizzes.json');
-      if (res.ok) {
-        const data = await res.json();
-        if (data && data.folders) {
-          localManifest = data;
-        }
-      }
-    } catch (e) {}
-
-    const localQuizzes = getAllQuizzes(localManifest.folders[0] || defaultManifest.folders[0]);
-
-    // 3. When GitHub tree is fetched, use it as the live source of truth (so deletions stay deleted)
-    if (gitHubRoot) {
-      const mergedManifest: QuizManifest = {
-        name: `${currentCfg.owner}/${currentCfg.repo} Quizzes`,
-        version: 'GitHub Live Synchronized',
-        lastUpdated: new Date().toISOString().split('T')[0],
-        folders: [gitHubRoot],
-      };
-
-      setManifest(mergedManifest);
-      setCurrentPath((prev) => (prev === 'quizzes' && gitHubRoot.path !== 'quizzes' ? gitHubRoot.path : prev));
-      setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-      if (!isSilent) setIsLoadingRepo(false);
-      return;
-    }
-
-    // Fallback: If GitHub network unavailable, use local manifest
-    setManifest(localManifest);
-    setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-    if (!isSilent) setIsLoadingRepo(false);
+    };
+    loadSupport();
   }, []);
 
-  // Periodic Auto-Sync from GitHub (checks for updates every 45s)
+  const loadRepositoryData = useCallback(
+    async (
+      isSilent = false,
+      options?: { forceTreeSha?: string; forceRefresh?: boolean }
+    ): Promise<FolderNode | null> => {
+      if (!isSilent) setIsLoadingRepo(true);
+      const currentCfg = getStoredGithubConfig();
+      setGhConfig(currentCfg);
+      setGithubRepoInfo({ owner: currentCfg.owner, repo: currentCfg.repo });
+      setIsAdminActive(hasAdminToken());
+
+      // 1. Fast GitHub tree sync (checks head SHA first; skips re-download if unchanged)
+      let gitHubRoot: FolderNode | null = null;
+      if (currentCfg.owner && currentCfg.repo) {
+        try {
+          const ghResult = await fetchGitHubQuizTree(currentCfg, options);
+          if (ghResult.success && ghResult.rootFolder) {
+            gitHubRoot = ghResult.rootFolder;
+            if (!ghResult.unchanged) {
+              const mergedManifest: QuizManifest = {
+                name: `${currentCfg.owner}/${currentCfg.repo} Quizzes`,
+                version: 'GitHub Live Synchronized',
+                lastUpdated: new Date().toISOString().split('T')[0],
+                folders: [gitHubRoot],
+              };
+              setManifest(mergedManifest);
+              setCurrentPath((prev) => {
+                if (findFolderByPath(gitHubRoot!, prev)) return prev;
+                return gitHubRoot!.path;
+              });
+            }
+            setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+            if (!isSilent) setIsLoadingRepo(false);
+            return gitHubRoot;
+          }
+        } catch (e) {
+          console.warn('GitHub live fetch error:', e);
+        }
+      }
+
+      // 2. Offline fallback only when GitHub API is unreachable
+      let localManifest = defaultManifest;
+      try {
+        const res = await fetch('/quizzes.json');
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.folders) {
+            localManifest = data;
+          }
+        }
+      } catch (e) {}
+
+      const fallbackRoot = localManifest.folders[0] || defaultManifest.folders[0];
+      setManifest(localManifest);
+      setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+      if (!isSilent) setIsLoadingRepo(false);
+      return fallbackRoot;
+    },
+    []
+  );
+
+  // Periodic Auto-Sync from GitHub (lightweight head-SHA check every 30s)
   useEffect(() => {
     const timer = setInterval(() => {
       loadRepositoryData(true);
-    }, 45000);
+    }, 30000);
     return () => clearInterval(timer);
   }, [loadRepositoryData]);
 
@@ -351,7 +376,7 @@ export default function App() {
         type: 'success',
         text: `Successfully synchronized ${quiz.filename} to ${ghConfig.owner}/${ghConfig.repo}!`,
       });
-      await loadRepositoryData();
+      await loadRepositoryData(true, { forceRefresh: true });
     } else {
       setSyncToast({
         type: 'error',
@@ -362,7 +387,7 @@ export default function App() {
     setTimeout(() => setSyncToast(null), 4000);
   };
 
-  // Push all pending local quizzes to GitHub
+  // Fast batch push of all pending local quizzes in ONE single atomic commit
   const handleSyncAllToGitHub = async () => {
     if (!isAdminActive) {
       setLoginActionReason('GitHub Personal Access Token is required to push pending items to GitHub.');
@@ -377,22 +402,25 @@ export default function App() {
     }
 
     setIsLoadingRepo(true);
-    setSyncToast({ type: 'info', text: `Pushing ${pendingSyncQuizzes.length} quiz(zes) to GitHub repository...` });
+    setSyncToast({ type: 'info', text: `Fast-syncing ${pendingSyncQuizzes.length} quiz(zes) in 1 commit...` });
     playNavSound();
 
-    let successCount = 0;
-    for (const q of pendingSyncQuizzes) {
-      const res = await syncLocalQuizToGitHub(q, ghConfig);
-      if (res.success) successCount++;
-    }
+    const res = await syncAllLocalQuizzesToGitHub(pendingSyncQuizzes, ghConfig);
 
     setIsLoadingRepo(false);
-    playSuccessChime();
-    setSyncToast({
-      type: 'success',
-      text: `Successfully synchronized ${successCount} of ${pendingSyncQuizzes.length} quiz(zes) to GitHub!`,
-    });
-    await loadRepositoryData();
+    if (res.success) {
+      playSuccessChime();
+      setSyncToast({
+        type: 'success',
+        text: `Synced ${res.count} quiz(zes) to GitHub in 1 fast commit!`,
+      });
+      await loadRepositoryData(true, { forceTreeSha: res.treeSha, forceRefresh: !res.treeSha });
+    } else {
+      setSyncToast({
+        type: 'error',
+        text: `Sync failed: ${res.error || 'Unknown error'}`,
+      });
+    }
     setTimeout(() => setSyncToast(null), 4000);
   };
 
@@ -400,23 +428,26 @@ export default function App() {
   const handleTriggerSync = async () => {
     playNavSound();
     setSyncToast({ type: 'info', text: `Synchronizing from GitHub repository ${ghConfig.owner}/${ghConfig.repo}...` });
-    await loadRepositoryData();
+    const freshRoot = await loadRepositoryData(false, { forceRefresh: true });
+    const count = freshRoot ? getAllQuizzes(freshRoot).length : allCurrentQuizzes.length;
     playSuccessChime();
     setSyncToast({
       type: 'success',
-      text: `Live sync completed with GitHub: ${allCurrentQuizzes.length} quizzes loaded!`,
+      text: `Live sync completed with GitHub: ${count} quizzes loaded!`,
     });
     setTimeout(() => setSyncToast(null), 3000);
   };
 
-  // Execute Move Operation (Files or Folders)
+  // Execute Move Operation (Files or Folders) in 1 atomic commit
   const handleConfirmMove = async (
     target: MoveTarget,
     destinationFolderPath: string
   ): Promise<{ success: boolean; error?: string }> => {
     setIsLoadingRepo(true);
     const itemName = target.type === 'quiz' ? target.quiz?.title : target.folder?.name;
-    setSyncToast({ type: 'info', text: `Moving ${itemName} to ${destinationFolderPath}...` });
+    setSyncToast({ type: 'info', text: `Moving ${itemName} to ${destinationFolderPath || 'Library'}...` });
+
+    let nextTreeSha: string | undefined;
 
     if (target.type === 'quiz' && target.quiz) {
       if (isAdminActive) {
@@ -425,6 +456,7 @@ export default function App() {
           setIsLoadingRepo(false);
           return { success: false, error: ghRes.error };
         }
+        nextTreeSha = ghRes.treeSha;
       }
     } else if (target.type === 'folder' && target.folder) {
       if (isAdminActive) {
@@ -433,14 +465,16 @@ export default function App() {
           setIsLoadingRepo(false);
           return { success: false, error: ghRes.error };
         }
+        nextTreeSha = ghRes.treeSha;
       }
     }
 
-    await loadRepositoryData();
+    await loadRepositoryData(true, { forceTreeSha: nextTreeSha, forceRefresh: !nextTreeSha });
+    setIsLoadingRepo(false);
     playDropSound();
     setSyncToast({
       type: 'success',
-      text: `Successfully moved ${itemName} to ${destinationFolderPath}!`,
+      text: `Moved ${itemName} to ${destinationFolderPath || 'Library'}!`,
     });
     setTimeout(() => setSyncToast(null), 3500);
 
@@ -454,7 +488,7 @@ export default function App() {
   ) => {
     if (source.type === 'quiz' && source.quiz) {
       // Check if dropped onto same parent folder
-      const currentParent = source.quiz.path.split('/').slice(0, -1).join('/') || 'quizzes';
+      const currentParent = source.quiz.path.split('/').slice(0, -1).join('/') || rootFolder.path;
       if (currentParent === targetFolderPath) return;
       await handleConfirmMove({ type: 'quiz', quiz: source.quiz }, targetFolderPath);
     } else if (source.type === 'folder' && source.folder) {
@@ -561,13 +595,13 @@ export default function App() {
 
   // Go Up One Level
   const handleGoUp = () => {
-    if (currentPath === 'quizzes' || !currentPath.includes('/')) {
-      handleNavigatePath('quizzes');
+    if (currentPath === rootFolder.path || !currentPath.includes('/')) {
+      handleNavigatePath(rootFolder.path);
       return;
     }
     const parts = currentPath.split('/');
     parts.pop();
-    handleNavigatePath(parts.join('/'));
+    handleNavigatePath(parts.join('/') || rootFolder.path);
   };
 
   // Favorites toggle
@@ -696,7 +730,8 @@ export default function App() {
     try {
       localStorage.removeItem('winquiz_owner_auth');
     } catch (e) {}
-    showSyncToast('Signed out of Owner mode', 'info');
+    setSyncToast({ type: 'info', text: 'Signed out of Owner mode' });
+    setTimeout(() => setSyncToast(null), 3000);
   };
 
   // Handle Export Manifest
@@ -715,15 +750,21 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
-  // Handle quiz committed to GitHub
-  const handleQuizCommitted = async () => {
-    await loadRepositoryData();
+  // Handle quiz committed to GitHub (accepts optional treeSha for 1-request instant refresh)
+  const handleQuizCommitted = async (treeSha?: string) => {
+    await loadRepositoryData(true, { forceTreeSha: treeSha, forceRefresh: !treeSha });
   };
 
   // Handle folder created on GitHub
   const handleFolderCreated = async (newFolderPath: string) => {
-    await loadRepositoryData();
-    handleNavigatePath(newFolderPath);
+    const freshRoot = await loadRepositoryData(true, { forceRefresh: true });
+    if (freshRoot && findFolderByPath(freshRoot, newFolderPath)) {
+      setCurrentPath(newFolderPath);
+      setNavHistory((prev) => [...prev.slice(0, historyIndex + 1), newFolderPath]);
+      setHistoryIndex((prev) => prev + 1);
+    } else {
+      handleNavigatePath(newFolderPath);
+    }
   };
 
   // Item Deletion Handlers
@@ -825,8 +866,9 @@ export default function App() {
   }> => {
     const res = await batchDeleteFromGitHub(targets, ghConfig, onProgress);
 
-    // Refresh live from GitHub
-    await loadRepositoryData();
+    // Instant refresh from GitHub using returned treeSha
+    const freshRoot = await loadRepositoryData(true, { forceTreeSha: res.treeSha, forceRefresh: !res.treeSha });
+    const activeRootPath = freshRoot ? freshRoot.path : rootFolder.path;
 
     // Clear selection after deletion
     setSelectedDeleteTargets(new Map());
@@ -838,8 +880,8 @@ export default function App() {
       if (currentPath === f.path || currentPath.startsWith(f.path + '/')) {
         const parts = f.path.split('/');
         parts.pop();
-        const parentPath = parts.join('/') || 'quizzes';
-        handleNavigatePath(parentPath);
+        const parentPath = parts.join('/') || activeRootPath;
+        setCurrentPath(parentPath);
         break;
       }
     }
@@ -866,18 +908,33 @@ export default function App() {
     if (target.type === 'quiz' && target.quiz) {
       const res = await renameQuizOnGitHub(target.quiz, newName, newTitle, ghConfig);
       if (res.success) {
-        await loadRepositoryData();
+        await loadRepositoryData(true, { forceTreeSha: res.treeSha, forceRefresh: !res.treeSha });
+        setSyncToast({ type: 'success', text: `Renamed quiz to "${newTitle || newName}"!` });
+        setTimeout(() => setSyncToast(null), 3000);
         return { success: true };
       }
       return { success: false, error: res.error };
     } else if (target.type === 'folder' && target.folder) {
-      const res = await renameFolderOnGitHub(target.folder.path, newName, ghConfig);
+      const oldFolderPath = target.folder.path;
+      const res = await renameFolderOnGitHub(oldFolderPath, newName, ghConfig);
       if (res.success) {
-        await loadRepositoryData();
-        if (res.newFolderPath && (currentPath === target.folder.path || currentPath.startsWith(target.folder.path + '/'))) {
-          const suffix = currentPath.slice(target.folder.path.length);
-          handleNavigatePath(`${res.newFolderPath}${suffix}`);
+        const freshRoot = await loadRepositoryData(true, { forceTreeSha: res.treeSha, forceRefresh: !res.treeSha });
+        if (res.newFolderPath && (currentPath === oldFolderPath || currentPath.startsWith(oldFolderPath + '/'))) {
+          const suffix = currentPath.slice(oldFolderPath.length);
+          const nextPath = `${res.newFolderPath}${suffix}`;
+          const resolved = freshRoot && findFolderByPath(freshRoot, nextPath) ? nextPath : (freshRoot?.path ?? nextPath);
+          setCurrentPath(resolved);
+          setNavHistory((prev) => {
+            const nextHist = prev.map((p) =>
+              p === oldFolderPath || p.startsWith(oldFolderPath + '/')
+                ? `${res.newFolderPath}${p.slice(oldFolderPath.length)}`
+                : p
+            );
+            return nextHist.length > 0 ? nextHist : [resolved];
+          });
         }
+        setSyncToast({ type: 'success', text: `Renamed folder "${target.folder.name}" to "${newName}"!` });
+        setTimeout(() => setSyncToast(null), 3500);
         return { success: true };
       }
       return { success: false, error: res.error };
@@ -1102,6 +1159,8 @@ export default function App() {
       {/* Modern Web Navigation Bar */}
       <WebNavbar
         currentPath={currentPath}
+        rootPath={rootFolder.path}
+        rootName={rootFolder.name}
         canGoBack={historyIndex > 0}
         onGoBack={handleGoBack}
         onNavigatePath={handleNavigatePath}

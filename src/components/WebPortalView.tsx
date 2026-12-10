@@ -37,7 +37,7 @@ interface WebPortalViewProps {
   onDeleteQuiz?: (quiz: QuizItem) => void;
   onDeleteFolder?: (folder: FolderNode) => void;
   onEditQuizHtml?: (quiz: QuizItem) => void;
-  selectedTargets?: Set<string>;
+  selectedTargets?: Map<string, DeleteItemTarget>;
   onToggleSelectTarget?: (target: DeleteItemTarget) => void;
   onSelectAllTargets?: (targets: DeleteItemTarget[]) => void;
   onClearSelection?: () => void;
@@ -119,14 +119,26 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
     );
   });
 
-  const displayFolderName =
-    currentFolder.name === 'quizzes' || !currentFolder.name
-      ? 'Study Library'
-      : currentFolder.name.replace(/_/g, ' ');
+  const displayFolderName = !currentFolder.name
+    ? 'Study Library'
+    : currentFolder.name.replace(/_/g, ' ');
 
   const allVisibleTargets: DeleteItemTarget[] = [
-    ...filteredFolders.map((folder) => ({ type: 'folder' as const, folder })),
-    ...filteredQuizzes.map((quiz) => ({ type: 'quiz' as const, quiz })),
+    ...filteredFolders.map((folder) => ({
+      type: 'folder' as const,
+      id: folder.id,
+      name: folder.name,
+      path: folder.path,
+      quizCount: countItemsRecursive(folder),
+    })),
+    ...filteredQuizzes.map((quiz) => ({
+      type: 'quiz' as const,
+      id: quiz.id,
+      name: quiz.title,
+      path: quiz.path,
+      sha: quiz.sha,
+      category: quiz.category,
+    })),
   ];
   const selectedCount = selectedTargets?.size || 0;
 
@@ -177,9 +189,21 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
               <Sparkles className="w-3.5 h-3.5" />
               Interactive Learning Hub
             </div>
-            <h2 className="text-2xl sm:text-3xl font-bold capitalize tracking-tight">
-              {displayFolderName}
-            </h2>
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h2 className="text-2xl sm:text-3xl font-bold capitalize tracking-tight">
+                {displayFolderName}
+              </h2>
+              {isOwner && onRenameItem && currentFolder.path !== '' && (
+                <button
+                  onClick={() => onRenameItem({ type: 'folder', folder: currentFolder })}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-medium backdrop-blur-xs transition-colors"
+                  title={`Rename folder "${currentFolder.name}"`}
+                >
+                  <Pencil className="w-3 h-3" />
+                  <span>Rename</span>
+                </button>
+              )}
+            </div>
             <p className="text-sm text-emerald-100">
               {filteredFolders.length > 0 && `${filteredFolders.length} subject${filteredFolders.length > 1 ? 's' : ''}`}
               {filteredFolders.length > 0 && filteredQuizzes.length > 0 && ' · '}
@@ -224,7 +248,13 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
-                            onToggleSelectTarget({ type: 'folder', folder });
+                            onToggleSelectTarget({
+                              type: 'folder',
+                              id: folder.id,
+                              name: folder.name,
+                              path: folder.path,
+                              quizCount: total,
+                            });
                           }}
                           className="p-1 text-stone-400 hover:text-emerald-600 shrink-0"
                           title="Select folder"
@@ -321,7 +351,14 @@ export const WebPortalView: React.FC<WebPortalViewProps> = ({
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
-                                onToggleSelectTarget({ type: 'quiz', quiz });
+                                onToggleSelectTarget({
+                                  type: 'quiz',
+                                  id: quiz.id,
+                                  name: quiz.title,
+                                  path: quiz.path,
+                                  sha: quiz.sha,
+                                  category: quiz.category,
+                                });
                               }}
                               className="p-0.5 text-stone-400 hover:text-emerald-600 shrink-0"
                               title="Select item"
